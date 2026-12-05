@@ -1,0 +1,22 @@
+{
+ "name": "Mid-League Self-Craft MF Ring (T1 Life + T1 All-Res + Rarity + Chaos/Res)",
+ "pool": "data/ring_pool.json",
+ "prices_file": "data/prices_midleague.json",
+ "base": "Gold Ring",
+ "ilvl": 82,
+ "base_cost": 1350,
+ "buy_price": 4000,
+ "start_rarity": "magic",
+ "start_hits": [0, 1],
+ "targets": [
+  {"label": "T1 Life", "side": "prefix", "families": ["life"], "max_tier": 1},
+  {"label": "T1 All-Res", "side": "suffix", "families": ["all_res"], "max_tier": 1},
+  {"label": "Rarity Suffix", "side": "suffix", "families": ["rarity_s"], "max_tier": 1},
+  {"label": "T1-2 Chaos/Res Suffix", "side": "suffix", "families": ["chaos_res", "fire_res", "cold_res", "ltng_res"], "max_tier": 2}
+ ],
+ "allow_essences": ["Greater Essence of Opulence"],
+ "allow_catalysts": true,
+ "allow_desecrate": true,
+ "allow_annul": true,
+ "allow_omen_of_light": true
+}

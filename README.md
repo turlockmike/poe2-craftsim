@@ -1,0 +1,121 @@
+# poe2-craftsim
+
+**Exact Path of Exile 2 (0.5.5) single-craft MDP optimizer and profit-craft batch funnel simulator.**
+
+Zero external dependencies (pure Python 3.11+ stdlib). Built for two jobs that most crafting tools separate:
+
+1. **Single-craft optimization (`odds`, `solve`):** Zero-noise exact next-step hit odds and a Bellman value-iteration **Markov Decision Process (MDP)** solver that finds the cheapest recovery/crafting policy at every state—including Catalysts, `Omen of Catalysing Exaltation`, `Greater`/`Perfect` orbs, Essences, Desecration + `Abyssal Echoes`, `Omen of Light`, and Restart—plus a **Craft vs. Buy** comparison and `p10/p50/p90/p95` cost percentiles.
+2. **Profit-craft batch funnels (`run`, `compare`, `sensitivity`, `trace`):** Monte Carlo simulation of multi-item crafting funnels (like Day 3–5 20-ring attack ring batches) with **MID-sell triage**, **BRICK early-stop**, dual **`floor` (instant buyout) vs. `patient` (list-high)** sale valuation, per-gate survival and revenue share, **`p90` bankroll needed**, and currency price sensitivity sweeps.
+
+---
+
+## Quickstart
+
+```bash
+git clone https://github.com/turlockmike/poe2-craftsim.git
+cd poe2-craftsim
+pip install -e .
+```
+
+Or run directly without installing: `PYTHONPATH=src python -m poe2_craftsim ...`
+
+### 1. Simulate a Day 3–5 profit-craft batch funnel
+
+```bash
+poe2-craftsim compare recipes/keyson_day3_*.json --n 20000 --batch 20 --seed 42
+poe2-craftsim run recipes/keyson_day3_attack_nolight.json --n 20000 --batch 20 --seed 42
+```
+
+Example output (`run`):
+
+```text
+== Keyson Day 3-5 Attack Ring (20-ring funnel, no Omen of Light)  (n=20000, 1 div = 120 ex)
+  cost/ring           1.49 div   (p90 single cost 1.54 div)
+  sale floor          0.75 div   EV  -0.74 div  (-50% ROI)  P(profit) 5%
+  sale patient        1.73 div   EV      28 ex  (+16% ROI)  P(profit) 26%
+  batch of  20 cash outlay      median  29.64 div  p90 bankroll needed  32.55 div
+  batch of  20 floor    profit p5 -20.56 div  median -17.18 div  p95  -2.11 div  P(batch>0) 3%
+  batch of  20 patient  profit p5  -8.48 div  median   0.55 div  p95  28.99 div  P(batch>0) 52%
+  funnel exits:
+     32.5%  gate1_suffix:brick       avg cost  1.23 div  floor     22 ex (  8% rev)  patient     58 ex (  9% rev)
+     21.8%  gate2_prefix:brick       avg cost  1.54 div  floor     44 ex ( 11% rev)  patient  0.98 div ( 12% rev)
+     18.7%  gate2_prefix:mid         avg cost  1.54 div  floor  0.86 div ( 21% rev)  patient  2.19 div ( 24% rev)
+     18.2%  gate1_suffix:mid         avg cost  1.23 div  floor     45 ex (  9% rev)  patient  1.00 div ( 11% rev)
+      8.9%  finished                 avg cost  2.81 div  floor  4.30 div ( 51% rev)  patient  8.58 div ( 44% rev)
+```
+
+### 2. Solve a single craft with the exact MDP optimizer
+
+```bash
+poe2-craftsim solve targets/attack_ring_day3.json
+```
+
+Computes exact optimal expected cost `V*`, compares against trade `buy_price`, prints the optimal move at every reachable state, and rolls out 10,000 crafts to report `p10 / median / p90 / p95` cost variance.
+
+### 3. Check exact next-step odds (supports pasted `Ctrl+C` items)
+
+```bash
+poe2-craftsim odds \
+  --mods "Adds 4 to 55 Lightning Damage to Attacks; +34% to Fire Resistance; 17% increased Rarity of Items found" \
+  --target all_res,ltng_res,cold_res --max-tier 2 --side suffix --prices data/prices_day3.json
+```
+
+```text
+action                                                       P(hit)     1/P  step cost   EV to hit
+Greater Exalted Orb + Dextral                               15.50%     6.5       7 ex       45 ex
+Exalted Orb + Dextral                                        7.36%    13.6       5 ex    0.57 div
+Tul's Catalyst (20%) + Catalysing + Greater Exalted Orb +   30.43%     3.3   0.56 div    1.84 div
+Esh's Catalyst (20%) + Catalysing + Greater Exalted Orb +   30.43%     3.3   0.64 div    2.11 div
+```
+
+### 4. Stress-test currency prices & pull live `poe.ninja` rates
+
+```bash
+# Sweep a single currency across 0.5x..3.0x to find exact breakeven
+poe2-craftsim sensitivity recipes/keyson_day3_attack_nolight.json --currency "Greater Essence of Opulence"
+
+# Fetch live PoE 2 exchange rates (Currency, Ritual omens, Abyss bones, Breach catalysts, Essences)
+poe2-craftsim fetch-prices --league "Forbidden Rites" --out data/prices_live.json
+poe2-craftsim run recipes/keyson_day3_attack_nolight.json --prices data/prices_live.json
+```
+
+---
+
+## PoE 2 (0.5.5) Mechanics Modeled
+
+| Mechanic | Implementation |
+|---|---|
+| **Minimum Modifier Level** | Verified `Greater=35`, `Perfect=50`, `Ancient Bone=40` with PoE 2's **family-exemption rule** (if no tier of a family meets the floor, the highest rollable tier of that family stays in the pool). |
+| **Catalysts & `Omen of Catalysing Exaltation`** | Per-orb quality gain `round(clamp(30 * e^(-ilvl/30) - 0.3, 1, 20))` (20% chance `1→2`); weight boost `1 + 0.2*q` up to 20% (`5.0×`), `+0.12/%` above 20% (`7.4×` at 40%); floor-rounded quality stat scaling; freely combines with `Greater`/`Perfect Exalt` and `Sinistral`/`Dextral Exaltation`. |
+| **Desecration (Well of Souls)** | Exact 3-choice weighted-without-replacement math across distinct families. Plain bones roll combined normal + Lich mods (empirical default `lich_weight=2500`); faction omens (`Sovereign`/Ulaman, `Liege`/Amanamu, `Blackblooded`/Kurgal) roll faction pools. Full `Omen of Abyssal Echoes` rerolls and `Omen of Light` desecrated-only Annul retry loops. |
+| **Essences & Alloys** | Lesser/Normal/Greater upgrade Magic→Rare; Perfect/Corrupted/Alloy (`Swift Alloy`, `Essence of the Breach`) swap one mod on a Rare item respecting `Sinistral`/`Dextral Crystallisation` and the 1-crafted-mod cap. `Essence of the Breach` raises catalyst cap `20% → 40%` at `req_lvl=0`. |
+| **Chaos, Annul, Whittling, Fracturing** | `Omen of Whittling` pairs with Chaos Orb (removes lowest-ilvl mod + rolls replacement, preserving 40% Breach quality). `Fracturing Orb` enforces ≥4 explicit mods and models the 1-in-3 unrevealed-desecrated-slot interaction. |
+| **Special Ring Bases** | `Gold`, `Prismatic`, `Amethyst`, `Breach` (40% cap), `Dusk` (4P/2S), `Kinetic`, and elemental/attribute rings. |
+
+---
+
+## Repo Layout
+
+```text
+src/poe2_craftsim/
+  model.py    # Item, Mod, Pool, Valuer, exact catalyst & min-ilvl math, Ctrl+C parser
+  ops.py      # Full crafting engine (orbs, omens, essences/alloys, desecrate, gates)
+  exact.py    # Exact next-step probabilities & Bellman MDP single-craft solver
+  sim.py      # Profit-craft Monte Carlo batch funnel runner & sensitivity sweeps
+  prices.py   # Zero-dependency poe.ninja PoE 2 exchange fetcher
+  cli.py      # Unified CLI (run, compare, trace, odds, solve, sensitivity, value, fetch-prices)
+data/         # 0.5.5 ring mod pool, day-3 & mid-league prices, dual floor/patient value tables
+recipes/      # Profit-craft funnel recipes (Keyson Day 3-5 attack rings, MF Gold Rings)
+targets/      # Single-craft MDP target specs
+tests/        # Unit, exact-vs-MC invariant, MDP-vs-rollout, and CLI smoke tests
+```
+
+## Running Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE). Not affiliated with Grinding Gear Games.

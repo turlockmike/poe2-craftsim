@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "poe2-craftsim"
+version = "0.1.0"
+description = "Exact Path of Exile 2 (0.5.5) single-craft MDP optimizer and profit-craft batch funnel simulator"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "Michael Darmousseh" }]
+keywords = ["path-of-exile-2", "poe2", "crafting", "simulator", "markov-decision-process", "monte-carlo"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: End Users/Desktop",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Games/Entertainment",
+]
+dependencies = []
+
+[project.scripts]
+poe2-craftsim = "poe2_craftsim.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/turlockmike/poe2-craftsim"
+Repository = "https://github.com/turlockmike/poe2-craftsim"
+Issues = "https://github.com/turlockmike/poe2-craftsim/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]

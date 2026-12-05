@@ -1,0 +1,29 @@
+{
+ "name": "Mid-League MF Gold Ring (T1 Life + T1 All-Res -> Opulence -> Ulaman)",
+ "pool": "data/ring_pool.json",
+ "values": "data/values_ring_midleague.json",
+ "prices_file": "data/prices_midleague.json",
+ "start": {
+  "base": "Gold Ring",
+  "ilvl": 80,
+  "cost": 1350,
+  "mods": [
+   {"family": "life", "tiers": [1]},
+   {"family": "all_res", "tiers": [1]}
+  ]
+ },
+ "steps": [
+  {"op": "essence", "name": "Greater Essence of Opulence"},
+  {
+   "op": "desecrate",
+   "bone": "Preserved Collarbone",
+   "omen": "Omen of Dextral Necromancy",
+   "pool": "ulaman",
+   "pool_omen": "Omen of Sovereign Necromancy",
+   "side": "suffix",
+   "prefer": ["hyb_ltng_chaos", "hyb_fire_chaos", "hyb_cold_chaos"],
+   "echoes": 1
+  },
+  {"op": "exalt", "until": "nmods>=6"}
+ ]
+}

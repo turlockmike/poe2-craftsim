@@ -1,0 +1,59 @@
+{
+ "name": "Keyson Day 3-5 Attack Ring (20-ring funnel, no Omen of Light)",
+ "pool": "data/ring_pool.json",
+ "values": "data/values_attack_ring_day3.json",
+ "prices_file": "data/prices_day3.json",
+ "start": {
+  "base": "Gold Ring",
+  "ilvl": 82,
+  "cost": 35,
+  "mods": [
+   {"family": "ltng_att", "tiers": [1, 2, 3]},
+   {"family": "fire_res", "tiers": [1, 2, 3]}
+  ]
+ },
+ "steps": [
+  {"op": "essence", "name": "Greater Essence of Opulence"},
+  {"op": "catalyst", "name": "Esh's Catalyst", "tag": "lightning", "until_cap": true},
+  {"op": "exalt", "grade": "greater", "side": "suffix", "catalyse": true},
+  {
+   "op": "gate",
+   "name": "gate1_suffix",
+   "pass_when": "allres >= 12 or tres >= 64 or chaos >= 18",
+   "mid_when": "attr >= 22"
+  },
+  {"op": "catalyst", "name": "Uul-Netol's Catalyst", "tag": "physical", "until_cap": true},
+  {"op": "exalt", "grade": "greater", "catalyse": true},
+  {
+   "op": "gate",
+   "name": "gate2_prefix",
+   "pass_when": "t2flats >= 2 or (t3flats >= 2 and (allres >= 14 or tres >= 70))",
+   "mid_when": "flats >= 2 or life >= 85 or accuracy_val >= 280"
+  },
+  {
+   "op": "desecrate",
+   "bone": "Preserved Collarbone",
+   "side": "prefix",
+   "include_normal": true,
+   "prefer": [
+    {"family": "phys_att", "max_tier": 2},
+    {"family": "cold_att", "max_tier": 2},
+    {"family": "fire_att", "max_tier": 2},
+    {"family": "ltng_att", "max_tier": 2},
+    {"family": "phys_att", "max_tier": 3},
+    {"family": "cold_att", "max_tier": 3},
+    {"family": "fire_att", "max_tier": 3},
+    {"family": "life", "max_tier": 2}
+   ],
+   "echoes": 1,
+   "light_retries": 0
+  },
+  {
+   "op": "catalyst",
+   "name": "Reaver Catalyst",
+   "tag": "attack",
+   "until_cap": true,
+   "when": "t3flats >= 3 or (t2flats >= 2 and life >= 85)"
+  }
+ ]
+}

@@ -1,0 +1,277 @@
+"""Command-line interface for poe2-craftsim."""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import random
+import sys
+from collections import Counter
+
+from .exact import compare_next_actions, solve_mdp
+from .model import Pool, Valuer, load_json, parse_item_text
+from .ops import Crafter
+from .prices import fetch_ninja_prices
+from .sim import fmt, load_prices, resolve_path, run_sensitivity, simulate
+
+# Repo root when run from editable checkout; falls back to cwd
+PKG_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _ensure_utf8() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+def cmd_run(args: argparse.Namespace) -> None:
+    simulate(
+        args.recipe, PKG_ROOT, n=args.n, batch=args.batch, seed=args.seed,
+        pscale=args.patient_scale, prices_override_path=args.prices,
+    )
+
+
+def cmd_compare(args: argparse.Namespace) -> None:
+    paths = [p for g in args.recipes for p in sorted(glob.glob(g))]
+    if not paths:
+        raise SystemExit("no recipes matched")
+    out = []
+    for p in paths:
+        out.append(simulate(
+            p, PKG_ROOT, n=args.n, batch=args.batch, seed=args.seed, quiet=True,
+            pscale=args.patient_scale, prices_override_path=args.prices,
+        ))
+    div = out[0]["div"]
+    sort_key = "ev_floor" if args.sort == "floor" else "ev_patient"
+    out.sort(key=lambda r: -r[sort_key])
+    print(
+        f"{'recipe':<44} {'cost':>9} {'floor':>9} {'EV(floor)':>10} {'P>0':>5}"
+        f" {'patient':>9} {'EV(pat)':>10} {'P>0':>5}  batch{args.batch} p5/med (floor | pat)"
+    )
+    for r in out:
+        bf = r.get("batch", {}).get("floor", (0, 0, 0, 0))
+        bp = r.get("batch", {}).get("patient", (0, 0, 0, 0))
+        print(
+            f"{r['name'][:44]:<44} {fmt(r['cost'], div):>9} {fmt(r['floor'], div):>9}"
+            f" {fmt(r['ev_floor'], div):>10} {r['p_profit_floor']:>5.0%}"
+            f" {fmt(r['patient'], div):>9} {fmt(r['ev_patient'], div):>10} {r['p_profit_patient']:>5.0%}"
+            f"  {fmt(bf[0], div)}/{fmt(bf[1], div)} | {fmt(bp[0], div)}/{fmt(bp[1], div)}"
+        )
+    if args.json:
+        cleaned = []
+        for r in out:
+            item = {}
+            for k, v in r.items():
+                if isinstance(v, Counter):
+                    item[k] = dict(v)
+                elif k != "rule_meta":
+                    item[k] = v
+            cleaned.append(item)
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump(cleaned, f, indent=1)
+
+
+def cmd_trace(args: argparse.Namespace) -> None:
+    dirs = [os.getcwd(), PKG_ROOT]
+    recipe = load_json(resolve_path(args.recipe, dirs))
+    pool = Pool(load_json(resolve_path(recipe.get("pool", "data/ring_pool.json"), dirs)))
+    valuer = Valuer(load_json(resolve_path(recipe.get("values", "data/values_attack_ring_day3.json"), dirs)))
+    prices = load_prices(PKG_ROOT, recipe, args.prices)
+    rng = random.Random(args.seed) if args.seed is not None else random.Random()
+    cr = Crafter(recipe, pool, valuer, prices, rng=rng)
+    div = prices.get("Divine Orb", 120.0)
+    for i in range(args.n):
+        it = cr.craft()
+        print(f"--- Item #{i + 1} (exit: {it.exit_reason}) ---")
+        print(it)
+        print("  steps:", ", ".join(f"{op}{'' if ok is True else '(' + str(ok) + ')'}" for op, ok in it.log))
+        fl, pa, rule = valuer.value(it)
+        print(f"  -> {rule}: floor {fmt(fl, div)} (net {fmt(fl - it.cost, div)}), patient {fmt(pa, div)} (net {fmt(pa - it.cost, div)})\n")
+
+
+def cmd_odds(args: argparse.Namespace) -> None:
+    dirs = [os.getcwd(), PKG_ROOT]
+    pool = Pool(load_json(resolve_path(args.pool, dirs)))
+    prices = load_prices(PKG_ROOT, {}, args.prices)
+    div = prices.get("Divine Orb", 120.0)
+    if args.file:
+        with open(args.file, encoding="utf-8") as f:
+            raw_text = f.read()
+    else:
+        raw_text = args.mods or ""
+    it = parse_item_text(raw_text, pool, default_base=args.base, default_ilvl=args.ilvl)
+    if args.rarity:
+        it.rarity = args.rarity
+    targets = [t.strip() for t in args.target.split(",") if t.strip()]
+    rows = compare_next_actions(it, targets, args.max_tier, prices, side=args.side)
+    print(f"== Exact Next-Step Odds ({it.base} i{it.ilvl}, {it.rarity}, {len(it.side('prefix'))}P/{len(it.side('suffix'))}S)")
+    print(it)
+    print(f"  Target families: {', '.join(targets)} (tier <= {args.max_tier if args.max_tier > 0 else 'any'})\n")
+    print(f"{'action':<58} {'P(hit)':>8} {'1/P':>7} {'step cost':>10} {'EV to hit':>11}")
+    for r in rows[:args.top]:
+        p = r["prob"]
+        print(
+            f"{r['action'][:58]:<58} {p:>7.2%} {1/p:>7.1f} {fmt(r['cost_ex'], div):>10} {fmt(r['ev_cost_to_hit_ex'], div):>11}"
+        )
+
+
+def cmd_solve(args: argparse.Namespace) -> None:
+    dirs = [os.getcwd(), PKG_ROOT]
+    spec = load_json(resolve_path(args.spec, dirs))
+    pool = Pool(load_json(resolve_path(spec.get("pool", "data/ring_pool.json"), dirs)))
+    prices = load_prices(PKG_ROOT, spec, args.prices)
+    res = solve_mdp(spec, pool, prices, mc_rollouts=args.rollouts, seed=args.seed)
+    div = res["div_ex"]
+    print(f"== MDP Single-Craft Solver: {res['name']}  (1 div = {div:.0f} ex)")
+    print(f"  Base: {res['base']} i{res['ilvl']} (base cost {fmt(res['base_cost_ex'], div)})")
+    print(f"  Exact optimal expected cost V*:  {fmt(res['expected_cost_ex'], div)}")
+    print(
+        f"  Rollout cost distribution (n={args.rollouts}):"
+        f"  p10 {fmt(res['mc_p10_ex'], div)}  |  median {fmt(res['mc_p50_ex'], div)}"
+        f"  |  p90 {fmt(res['mc_p90_ex'], div)}  |  p95 {fmt(res['mc_p95_ex'], div)}"
+    )
+    if res["buy_price_ex"] is not None:
+        buy = float(res["buy_price_ex"])
+        diff = buy - res["expected_cost_ex"]
+        verdict = "CRAFT WINS" if diff > 0 else "BUY FROM TRADE"
+        print(f"  Craft vs. Buy ({fmt(buy, div)}): {verdict} by {fmt(abs(diff), div)}")
+    print("\n  Optimal policy (reachable states):")
+    print(f"  {'state':<48} {'optimal move':<46} {'P(prog)':>8} {'rem V*':>10}")
+    for row in res["policy"][:args.max_states]:
+        print(
+            f"  {row['state'][:48]:<48} {row['action'][:46]:<46}"
+            f" {row['p_progress']:>7.1%} {fmt(row['expected_remaining_ex'], div):>10}"
+        )
+
+
+def cmd_sensitivity(args: argparse.Namespace) -> None:
+    mults = [float(x) for x in args.mults.split(",")]
+    rows = run_sensitivity(
+        args.recipe, PKG_ROOT, args.currency, mults, n=args.n, batch=args.batch,
+        seed=args.seed, prices_override_path=args.prices,
+    )
+    div = rows[0]["div"]
+    print(f"== Sensitivity: {rows[0]['name']} — sweeping {args.currency!r} (n={args.n}, batch={args.batch})")
+    print(f"  {'mult':>6} {'price':>10} {'cost/ring':>10} {'EV(floor)':>10} {'EV(pat)':>10} {'batch p5(fl)':>13} {'batch med(fl)':>14} {'P(batch>0)':>11}")
+    for r in rows:
+        bf = r["batch"]["floor"]
+        print(
+            f"  {r['sweep_mult']:>5.2f}x {fmt(r['sweep_price'], div):>10} {fmt(r['cost'], div):>10}"
+            f" {fmt(r['ev_floor'], div):>10} {fmt(r['ev_patient'], div):>10}"
+            f" {fmt(bf[0], div):>13} {fmt(bf[1], div):>14} {bf[3]:>10.0%}"
+        )
+
+
+def cmd_value(args: argparse.Namespace) -> None:
+    dirs = [os.getcwd(), PKG_ROOT]
+    pool = Pool(load_json(resolve_path(args.pool, dirs)))
+    valuer = Valuer(load_json(resolve_path(args.values, dirs)))
+    prices = load_prices(PKG_ROOT, {}, args.prices)
+    div = prices.get("Divine Orb", 120.0)
+    it = parse_item_text(args.text, pool, default_base=args.base, default_ilvl=args.ilvl)
+    fl, pa, rule = valuer.value(it)
+    print(it)
+    print(f"  Matched rule: {rule}")
+    print(f"  Floor:   {fmt(fl, div)} ({fl:.0f} ex)")
+    print(f"  Patient: {fmt(pa, div)} ({pa:.0f} ex)")
+
+
+def cmd_fetch_prices(args: argparse.Namespace) -> None:
+    data = fetch_ninja_prices(args.league)
+    out_path = args.out
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    print(f"Wrote {len(data) - 2} live prices for {args.league!r} (1 div = {data['Divine Orb']} ex) -> {out_path}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    _ensure_utf8()
+    ap = argparse.ArgumentParser(
+        prog="poe2-craftsim",
+        description="Path of Exile 2 (0.5.5) exact single-craft MDP optimizer & profit-craft batch funnel simulator.",
+    )
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    a = sub.add_parser("run", help="Run Monte Carlo profit-craft batch simulation")
+    a.add_argument("recipe")
+    a.add_argument("--n", type=int, default=20000)
+    a.add_argument("--batch", type=int, default=20)
+    a.add_argument("--seed", type=int)
+    a.add_argument("--prices", help="Override prices JSON (e.g. data/prices_live.json)")
+    a.add_argument("--patient-scale", type=float, default=1.0, help="Haircut multiplier on patient prices")
+    a.set_defaults(fn=cmd_run)
+
+    a = sub.add_parser("compare", help="Compare multiple profit-craft recipes side by side")
+    a.add_argument("recipes", nargs="+")
+    a.add_argument("--n", type=int, default=20000)
+    a.add_argument("--batch", type=int, default=20)
+    a.add_argument("--seed", type=int)
+    a.add_argument("--prices", help="Override prices JSON")
+    a.add_argument("--patient-scale", type=float, default=1.0)
+    a.add_argument("--sort", choices=("patient", "floor"), default="patient")
+    a.add_argument("--json", help="Save JSON summary to path")
+    a.set_defaults(fn=cmd_compare)
+
+    a = sub.add_parser("trace", help="Trace individual crafted items step by step")
+    a.add_argument("recipe")
+    a.add_argument("--n", type=int, default=3)
+    a.add_argument("--seed", type=int)
+    a.add_argument("--prices", help="Override prices JSON")
+    a.set_defaults(fn=cmd_trace)
+
+    a = sub.add_parser("odds", help="Single-craft exact next-step probability & EV comparison")
+    a.add_argument("--mods", help="Item text (Ctrl+C paste or semicolon-separated mods)")
+    a.add_argument("--file", help="Read item text from file")
+    a.add_argument("--base", default="Gold Ring")
+    a.add_argument("--ilvl", type=int, default=82)
+    a.add_argument("--rarity", choices=("normal", "magic", "rare"))
+    a.add_argument("--target", required=True, help="Comma-separated target families (e.g. all_res,ltng_res,cold_res)")
+    a.add_argument("--max-tier", type=int, default=2)
+    a.add_argument("--side", choices=("prefix", "suffix"))
+    a.add_argument("--pool", default="data/ring_pool.json")
+    a.add_argument("--prices", help="Override prices JSON")
+    a.add_argument("--top", type=int, default=15)
+    a.set_defaults(fn=cmd_odds)
+
+    a = sub.add_parser("solve", help="Single-craft exact MDP optimal-policy solver + cost percentiles")
+    a.add_argument("spec", help="Single-craft target JSON spec (e.g. targets/attack_ring_day3.json)")
+    a.add_argument("--prices", help="Override prices JSON")
+    a.add_argument("--rollouts", type=int, default=10000)
+    a.add_argument("--seed", type=int, default=42)
+    a.add_argument("--max-states", type=int, default=25)
+    a.set_defaults(fn=cmd_solve)
+
+    a = sub.add_parser("sensitivity", help="Sweep a currency price to find profit-craft breakeven")
+    a.add_argument("recipe")
+    a.add_argument("--currency", required=True)
+    a.add_argument("--mults", default="0.5,0.75,1.0,1.5,2.0,3.0")
+    a.add_argument("--n", type=int, default=12000)
+    a.add_argument("--batch", type=int, default=20)
+    a.add_argument("--seed", type=int, default=42)
+    a.add_argument("--prices", help="Override prices JSON")
+    a.set_defaults(fn=cmd_sensitivity)
+
+    a = sub.add_parser("value", help="Value a pasted or semicolon-separated item against valuation rules")
+    a.add_argument("text")
+    a.add_argument("--base", default="Gold Ring")
+    a.add_argument("--ilvl", type=int, default=82)
+    a.add_argument("--pool", default="data/ring_pool.json")
+    a.add_argument("--values", default="data/values_attack_ring_day3.json")
+    a.add_argument("--prices", help="Override prices JSON")
+    a.set_defaults(fn=cmd_value)
+
+    a = sub.add_parser("fetch-prices", help="Fetch live PoE 2 exchange prices from poe.ninja")
+    a.add_argument("--league", default="Forbidden Rites", help="Active PoE 2 league name on poe.ninja")
+    a.add_argument("--out", default="data/prices_live.json", help="Output JSON path")
+    a.set_defaults(fn=cmd_fetch_prices)
+
+    args = ap.parse_args(argv)
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,71 @@
+{
+ "_doc": "Day 3-5 early-league attack ring valuation rules (exalted, 1 div = 120 ex). First matching rule wins. Recalibrate with poe2trade.py before crafting live.",
+ "rules": [
+  {
+   "name": "JACKPOT: 3 T1-2 flats + rarity + 2 res/allres",
+   "when": "t2flats>=3 and rarity>=15 and (allres>=12 or tres>=64)",
+   "floor": 2400,
+   "patient": 4200
+  },
+  {
+   "name": "JACKPOT: 3 T1-3 flats + rarity + 2 res/allres",
+   "when": "t3flats>=3 and rarity>=15 and (allres>=12 or tres>=64)",
+   "floor": 1200,
+   "patient": 2400
+  },
+  {
+   "name": "HIGH: 3 any flats + rarity + res",
+   "when": "flats>=3 and rarity>=15 and (allres>=12 or res>=30)",
+   "floor": 720,
+   "patient": 1440
+  },
+  {
+   "name": "HIGH: 2 T1-2 flats + life>=85 + rarity + 2 res/allres",
+   "when": "t2flats>=2 and life>=85 and rarity>=15 and (allres>=12 or tres>=64)",
+   "floor": 960,
+   "patient": 1800
+  },
+  {
+   "name": "GOOD: 2 T1-2 flats + rarity + 2 res/allres",
+   "when": "t2flats>=2 and rarity>=15 and (allres>=12 or tres>=64)",
+   "floor": 420,
+   "patient": 840
+  },
+  {
+   "name": "MID: 2 T1-3 flats + rarity + res (Gate 2 survivor / mid sell)",
+   "when": "t3flats>=2 and rarity>=15 and (allres>=10 or res>=28)",
+   "floor": 180,
+   "patient": 420
+  },
+  {
+   "name": "MID: 2 any flats + rarity + res",
+   "when": "flats>=2 and rarity>=15 and (allres>=10 or res>=28)",
+   "floor": 90,
+   "patient": 240
+  },
+  {
+   "name": "MID: 1 T1-2 flat + life>=85 + rarity + 2 res/allres",
+   "when": "t2flats>=1 and life>=85 and rarity>=15 and (allres>=12 or tres>=64)",
+   "floor": 150,
+   "patient": 360
+  },
+  {
+   "name": "MID: 1 T1-3 flat + accuracy>=280 + rarity + 2 res/allres",
+   "when": "t3flats>=1 and accuracy_val>=280 and rarity>=15 and (allres>=12 or tres>=64)",
+   "floor": 90,
+   "patient": 220
+  },
+  {
+   "name": "SALVAGE: 1 T1-3 flat + rarity + res + attr/res (Gate 1 mid)",
+   "when": "t3flats>=1 and rarity>=15 and (res>=28 or allres>=10) and (attr>=22 or nres>=2 or allres>=10)",
+   "floor": 45,
+   "patient": 120
+  },
+  {
+   "name": "BRICK / scrap rare",
+   "when": "True",
+   "floor": 5,
+   "patient": 15
+  }
+ ]
+}

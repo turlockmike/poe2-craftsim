@@ -1,0 +1,755 @@
+"""Core PoE 2 (0.5.5) item, modifier pool, catalyst, and valuation model."""
+from __future__ import annotations
+
+import json
+import math
+import random
+import re
+from typing import Any
+
+# Verified PoE 2 0.5.x Minimum Modifier Level gates (POE2_HTC / Craft of Exile).
+# Note: Minimum Modifier Level NEVER removes a mod family from the pool; if no
+# tier of a family meets the floor, the highest rollable tier of that family stays.
+CURRENCY_MIN_ILVL: dict[str, int] = {
+    "normal": 0,
+    "greater": 35,
+    "perfect": 50,
+    "ancient_bone": 40,
+}
+
+# Empirically measured Lich/desecrated mod weight when no faction omen is used
+# (POE2_HTC: measured from 40 bone offerings; poe2db placeholder of 1 is wrong).
+DEFAULT_LICH_WEIGHT: float = 2500.0
+
+FLAT_FAMILIES = {"phys_att", "fire_att", "cold_att", "ltng_att"}
+RES_FAMILIES = {"fire_res", "cold_res", "ltng_res"}
+BRICK_FAMILIES = {
+    "evasion", "accuracy", "fire_pct", "cold_pct", "ltng_pct", "chaos_pct",
+    "life_regen", "mana_regen", "life_kill", "mana_kill", "light_radius",
+    "life_leech", "mana_leech",
+}
+OMEN_POOL = {
+    "Omen of Sovereign Necromancy": "ulaman",
+    "Omen of the Sovereign": "ulaman",
+    "Omen of Liege Necromancy": "amanamu",
+    "Omen of the Liege": "amanamu",
+    "Omen of Blackblooded Necromancy": "kurgal",
+    "Omen of the Blackblooded": "kurgal",
+}
+CATALYST_TAG_MAP = {
+    "Flesh Catalyst": "life",
+    "Neural Catalyst": "mana",
+    "Reaver Catalyst": "attack",
+    "Xoph's Catalyst": "fire",
+    "Tul's Catalyst": "cold",
+    "Esh's Catalyst": "lightning",
+    "Uul-Netol's Catalyst": "physical",
+    "Chayula's Catalyst": "chaos",
+    "Adaptive Catalyst": "attribute",
+    "Carapace Catalyst": "defence",
+    "Sibilant Catalyst": "caster",
+    "Skittering Catalyst": "speed",
+}
+
+
+def load_json(path: str) -> Any:
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def catalyst_gain(ilvl: int, rng: random.Random | None = None) -> int:
+    """Exact Craft-of-Exile / PoE 2 quality gain per catalyst use at `ilvl`.
+
+    Formula: round(clamp(30 * exp(-ilvl / 30) - 0.3, 1, 20));
+    when base gain is 1, 20% chance to grant 2.
+    """
+    raw = max(1.0, min(20.0, 30.0 * math.exp(-ilvl / 30.0) - 0.3))
+    n = int(math.floor(raw + 0.5))
+    if n == 1:
+        r = rng.random() if rng is not None else random.random()
+        if r < 0.2:
+            return 2
+    return n
+
+
+def catalyst_expected_gain(ilvl: int) -> float:
+    """Deterministic expected quality gain per catalyst use at `ilvl`."""
+    raw = max(1.0, min(20.0, 30.0 * math.exp(-ilvl / 30.0) - 0.3))
+    n = int(math.floor(raw + 0.5))
+    return 1.2 if n == 1 else float(n)
+
+
+def catalyst_factor(quality: float, base_cap: int = 20) -> float:
+    """Exact Craft-of-Exile Omen of Catalysing Exaltation weight multiplier.
+
+    1 + 0.20 per % up to 20% (= 5.0x at 20%),
+    then +0.12 per % above 20% (= 7.4x at 40% on Breach Ring / Breach Essence).
+    """
+    if quality <= 0:
+        return 1.0
+    over = quality - base_cap
+    if over > 0:
+        return 1.0 + 0.20 * base_cap + 0.12 * over
+    return 1.0 + 0.20 * quality
+
+
+def catalyst_scaled(value: float, quality: float, has_tag: bool) -> int:
+    """Rolled stat value scaled by catalyst quality (rounds down, matching PoE 2)."""
+    if quality <= 0 or not has_tag:
+        return int(value)
+    return int(math.floor(value * (100.0 + quality) / 100.0 + 1e-9))
+
+
+class Mod:
+    __slots__ = (
+        "family", "side", "tier", "ilvl", "value", "lo", "hi", "text", "tags",
+        "crafted", "desecrated", "fractured", "unrevealed", "max_quality_bonus",
+    )
+
+    def __init__(
+        self,
+        family: str,
+        side: str,
+        tier: int,
+        ilvl: int,
+        value: int,
+        text: str,
+        tags: Any = (),
+        crafted: bool = False,
+        desecrated: bool = False,
+        fractured: bool = False,
+        unrevealed: bool = False,
+        lo: int | None = None,
+        hi: int | None = None,
+        max_quality_bonus: int = 0,
+    ):
+        self.family = family
+        self.side = side
+        self.tier = tier
+        self.ilvl = ilvl
+        self.value = value
+        self.lo = value if lo is None else lo
+        self.hi = value if hi is None else hi
+        self.text = text
+        self.tags = set(tags)
+        self.crafted = crafted
+        self.desecrated = desecrated
+        self.fractured = fractured
+        self.unrevealed = unrevealed
+        self.max_quality_bonus = max_quality_bonus
+
+    def clone(self) -> "Mod":
+        return Mod(
+            self.family, self.side, self.tier, self.ilvl, self.value, self.text,
+            self.tags, self.crafted, self.desecrated, self.fractured,
+            self.unrevealed, self.lo, self.hi, self.max_quality_bonus,
+        )
+
+    def __repr__(self) -> str:
+        flags = []
+        if self.fractured:
+            flags.append("[F]")
+        if self.crafted:
+            flags.append("[E]")
+        if self.desecrated:
+            flags.append("[D]" if not self.unrevealed else "[U]")
+        t = f"T{self.tier}" if self.tier else ""
+        txt = self.text.replace("#", str(self.value))
+        return f"{self.side[0].upper()} {t:>3} {txt} {''.join(flags)}".rstrip()
+
+
+class Pool:
+    """Wrapper around a slot mod-pool JSON (e.g. sim/ring_pool.json)."""
+
+    def __init__(self, raw: dict[str, Any]):
+        self.raw = raw
+        self.prefixes: list[dict[str, Any]] = raw["prefixes"]
+        self.suffixes: list[dict[str, Any]] = raw["suffixes"]
+        self.essences: dict[str, dict[str, Any]] = raw.get("essences", {})
+        self.desecrated: dict[str, dict[str, list[Any]]] = raw.get("desecrated", {})
+        self.bases: dict[str, dict[str, Any]] = raw.get("bases", {})
+        self._by_family: dict[str, tuple[str, dict[str, Any]]] = {}
+        for side_key, side_name in (("prefixes", "prefix"), ("suffixes", "suffix")):
+            for fam in raw[side_key]:
+                self._by_family[fam["family"]] = (side_name, fam)
+
+    def __getitem__(self, key: str) -> Any:
+        return self.raw[key]
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.raw.get(key, default)
+
+    def find_family(self, name: str) -> tuple[str, dict[str, Any]]:
+        if name in self._by_family:
+            return self._by_family[name]
+        raise KeyError(f"unknown family {name!r}")
+
+    def family_tags(self, name: str) -> set[str]:
+        if name in self._by_family:
+            return set(self._by_family[name][1].get("tags", []))
+        if name.startswith("hyb_"):
+            tags = {"resistance", "chaos"}
+            if "fire" in name:
+                tags.update({"fire", "elemental"})
+            elif "cold" in name:
+                tags.update({"cold", "elemental"})
+            elif "ltng" in name:
+                tags.update({"lightning", "elemental"})
+            return tags
+        if name == "skill_speed":
+            return {"speed"}
+        if name == "attack_speed":
+            return {"attack", "speed"}
+        return set()
+
+
+class Item:
+    def __init__(self, base: str, ilvl: int, pool: Pool | dict[str, Any]):
+        self.base = base
+        self.ilvl = ilvl
+        self.pool = pool if isinstance(pool, Pool) else Pool(pool)
+        self.mods: list[Mod] = []
+        self.quality: float = 0.0
+        self.quality_tag: str | None = None
+        base_info = self.pool.bases.get(base, {})
+        self.base_max_quality: int = int(base_info.get("max_quality", 20))
+        self.rare_max_prefix: int = int(base_info.get("max_prefix", 3))
+        self.rare_max_suffix: int = int(base_info.get("max_suffix", 3))
+        self.rarity: str = "normal"
+        self.cost: float = 0.0
+        self.log: list[tuple[str, Any]] = []
+        self.stage_reached: str = "start"
+        self.exit_reason: str = "completed"
+
+    @property
+    def max_quality(self) -> int:
+        bonus = sum(m.max_quality_bonus for m in self.mods)
+        return self.base_max_quality + bonus
+
+    def max_affixes(self, rarity: str | None = None) -> tuple[int, int]:
+        r = rarity or self.rarity
+        if r == "normal":
+            return (0, 0)
+        if r == "magic":
+            return (1, 1)
+        return (self.rare_max_prefix, self.rare_max_suffix)
+
+    def clone(self) -> "Item":
+        it = Item(self.base, self.ilvl, self.pool)
+        it.mods = [m.clone() for m in self.mods]
+        it.quality = self.quality
+        it.quality_tag = self.quality_tag
+        it.rarity = self.rarity
+        it.cost = self.cost
+        it.stage_reached = self.stage_reached
+        it.exit_reason = self.exit_reason
+        return it
+
+    def side(self, s: str) -> list[Mod]:
+        return [m for m in self.mods if m.side == s]
+
+    def families(self) -> set[str]:
+        return {m.family for m in self.mods if not m.unrevealed}
+
+    def nmods(self) -> int:
+        return len(self.mods)
+
+    def max_slots(self, s: str) -> int:
+        mp, ms = self.max_affixes()
+        return mp if s == "prefix" else ms
+
+    def open_side(self, s: str) -> bool:
+        return len(self.side(s)) < self.max_slots(s)
+
+    def open_slots(self, s: str) -> int:
+        return max(0, self.max_slots(s) - len(self.side(s)))
+
+    def has_crafted(self) -> bool:
+        return any(m.crafted for m in self.mods)
+
+    def has_desecrated(self) -> bool:
+        return any(m.desecrated for m in self.mods)
+
+    def has_fractured(self) -> bool:
+        return any(m.fractured for m in self.mods)
+
+    def mod_tags(self) -> set[str]:
+        out: set[str] = set()
+        for m in self.mods:
+            out.update(m.tags)
+        return out
+
+    def candidates(
+        self,
+        side: str,
+        min_ilvl: int = 0,
+        homogenise: bool = False,
+        bias_tag: str | None = None,
+        bias_factor: float = 1.0,
+        family_exemption: bool = True,
+    ) -> list[tuple[dict[str, Any], list[Any], float]]:
+        """Return list of `(family_dict, tier_tuple, effective_weight)` rollable on `side`.
+
+        Implements PoE 2's confirmed Minimum Modifier Level family-exemption rule:
+        if no tier of an eligible family reaches `min_ilvl`, the highest tier the
+        item can roll stays in the pool rather than deleting the family.
+        """
+        out: list[tuple[dict[str, Any], list[Any], float]] = []
+        have = self.families()
+        have_tags = self.mod_tags() if homogenise else None
+        for fam in self.pool[side + "es"]:
+            if fam["family"] in have:
+                continue
+            fam_tags = set(fam.get("tags", []))
+            if have_tags is not None and not (fam_tags & have_tags):
+                continue
+            rollable_tiers = [t for t in fam["tiers"] if t[1] <= self.ilvl and t[4] > 0]
+            if not rollable_tiers:
+                continue
+            if min_ilvl > 0:
+                high = [t for t in rollable_tiers if t[1] >= min_ilvl]
+                if high:
+                    chosen_tiers = high
+                elif family_exemption:
+                    chosen_tiers = [max(rollable_tiers, key=lambda t: t[1])]
+                else:
+                    continue
+            else:
+                chosen_tiers = rollable_tiers
+
+            mult = bias_factor if (bias_tag and bias_tag in fam_tags) else 1.0
+            for t in chosen_tiers:
+                out.append((fam, t, float(t[4]) * mult))
+        return out
+
+    def roll_candidates(
+        self,
+        side: str | None = None,
+        min_ilvl: int = 0,
+        bias_tag: str | None = None,
+        bias_factor: float = 1.0,
+        homogenise: bool = False,
+        family_exemption: bool = True,
+    ) -> list[tuple[str, dict[str, Any], list[Any], float]]:
+        sides = [side] if side else [s for s in ("prefix", "suffix") if self.open_side(s)]
+        cands: list[tuple[str, dict[str, Any], list[Any], float]] = []
+        for s in sides:
+            if self.open_side(s):
+                for fam, t, w in self.candidates(
+                    s,
+                    min_ilvl=min_ilvl,
+                    homogenise=homogenise,
+                    bias_tag=bias_tag,
+                    bias_factor=bias_factor,
+                    family_exemption=family_exemption,
+                ):
+                    cands.append((s, fam, t, w))
+        return cands
+
+    def roll(
+        self,
+        side: str | None = None,
+        min_ilvl: int = 0,
+        bias_tag: str | None = None,
+        bias: float = 1.0,
+        homogenise: bool = False,
+        family_exemption: bool = True,
+        rng: random.Random | None = None,
+    ) -> Mod | None:
+        cands = self.roll_candidates(
+            side=side,
+            min_ilvl=min_ilvl,
+            bias_tag=bias_tag,
+            bias_factor=bias,
+            homogenise=homogenise,
+            family_exemption=family_exemption,
+        )
+        if not cands:
+            return None
+        weights = [w for _, _, _, w in cands]
+        r = rng if rng is not None else random
+        side_name, fam, t, _ = r.choices(cands, weights)[0]
+        tier, ilvl, lo, hi, _ = t
+        val = r.randint(lo, hi)
+        m = Mod(
+            fam["family"], side_name, tier, ilvl, val, fam["text"],
+            fam.get("tags", []), lo=lo, hi=hi,
+        )
+        self.mods.append(m)
+        return m
+
+    def desecrated_candidates(
+        self,
+        side: str,
+        poolname: str | None = None,
+        include_normal: bool | None = None,
+        lich_weight: float = DEFAULT_LICH_WEIGHT,
+        min_ilvl: int = 0,
+        family_exemption: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Build candidate reveal entries for Well of Souls on `side`.
+
+        - With a faction omen (`poolname` in ulaman/amanamu/kurgal):
+          draws from that faction's exclusive pool (matches PoE 2 0.5.5
+          "next Desecration will reveal <Faction> modifiers").
+        - Without a faction omen (`poolname is None`):
+          by default (`include_normal=True`) combines the normal pool of `side`
+          (at real weights + `min_ilvl`) with Lich mods (at `lich_weight`).
+          Pass `include_normal=False` to restrict strictly to Lich mods.
+        """
+        have = self.families()
+        entries: list[dict[str, Any]] = []
+        if include_normal is None:
+            include_normal = poolname is None
+
+        if poolname:
+            raw_lich = list(self.pool.desecrated.get(poolname, {}).get(side, []))
+        else:
+            raw_lich = [
+                o for p in self.pool.desecrated.values() for o in p.get(side, [])
+            ]
+
+        for o in raw_lich:
+            fam, text, lo, hi = o[0], o[1], o[2], o[3]
+            if fam in have:
+                continue
+            entries.append({
+                "family": fam,
+                "side": side,
+                "tier": 0,
+                "ilvl": 65,
+                "lo": lo,
+                "hi": hi,
+                "text": text,
+                "tags": list(self.pool.family_tags(fam)),
+                "weight": float(lich_weight),
+                "is_lich": True,
+            })
+
+        if include_normal:
+            for fam_dict, t, w in self.candidates(
+                side, min_ilvl=min_ilvl, family_exemption=family_exemption
+            ):
+                tier, ilvl, lo, hi, _ = t
+                entries.append({
+                    "family": fam_dict["family"],
+                    "side": side,
+                    "tier": tier,
+                    "ilvl": ilvl,
+                    "lo": lo,
+                    "hi": hi,
+                    "text": fam_dict["text"],
+                    "tags": list(fam_dict.get("tags", [])),
+                    "weight": float(w),
+                    "is_lich": False,
+                })
+        return entries
+
+    def remove(self, m: Mod) -> None:
+        self.mods.remove(m)
+
+    # --- features for valuation & gate expressions -----------------------------
+    def features(self) -> dict[str, Any]:
+        f: dict[str, Any] = dict(
+            base=self.base,
+            ilvl=self.ilvl,
+            rarity_item=self.rarity,
+            life=0,
+            mana=0,
+            allres=0,
+            res=0,
+            nres=0,
+            tres=0,
+            chaos=0,
+            hyb=0,
+            rarity=0,
+            rarity_total=0,
+            flats=0,
+            t1flats=0,
+            t2flats=0,
+            t3flats=0,
+            phys=0,
+            fire=0,
+            cold=0,
+            ltng=0,
+            cast=0,
+            attack_speed=0,
+            skill_speed=0,
+            spell_full_es=0,
+            evasion=0,
+            accuracy=0,
+            accuracy_val=0,
+            attr=0,
+            str=0,
+            dex=0,
+            int=0,
+            leech_amt=0,
+            nmods=len(self.mods),
+            bricks=0,
+            quality=self.quality,
+            max_quality=self.max_quality,
+            nprefix=len(self.side("prefix")),
+            nsuffix=len(self.side("suffix")),
+            desecrated=0,
+            essence=0,
+            fractured=0,
+            open_prefix=self.open_slots("prefix"),
+            open_suffix=self.open_slots("suffix"),
+            good_suffix=0,
+            t1_res=0,
+            t2_res=0,
+            cost=self.cost,
+        )
+        for m in self.mods:
+            if m.unrevealed:
+                f["desecrated"] = 1
+                continue
+            has_q = bool(self.quality_tag and self.quality_tag in m.tags)
+            v = catalyst_scaled(m.value, self.quality, has_q)
+            fam = m.family
+            if fam == "life":
+                f["life"] = v
+            elif fam == "mana":
+                f["mana"] = v
+            elif fam == "all_res":
+                f["allres"] = v
+                if m.tier == 1:
+                    f["t1_res"] += 1
+                if m.tier and m.tier <= 2:
+                    f["t2_res"] += 1
+                if v >= 12:
+                    f["good_suffix"] += 1
+            elif fam in RES_FAMILIES:
+                f["nres"] += 1
+                f["tres"] += v
+                f["res"] = max(f["res"], v)
+                if m.tier == 1:
+                    f["t1_res"] += 1
+                if m.tier and m.tier <= 2:
+                    f["t2_res"] += 1
+                if v >= 30:
+                    f["good_suffix"] += 1
+            elif fam == "chaos_res":
+                f["chaos"] += v
+                if v >= 18:
+                    f["good_suffix"] += 1
+            elif fam.startswith("hyb_"):
+                f["hyb"] = 1
+                f["chaos"] += v
+                f["nres"] += 1
+                f["tres"] += v
+                f["res"] = max(f["res"], v)
+                f["good_suffix"] += 1
+            elif fam in ("rarity_p", "rarity_s"):
+                f["rarity"] += v
+                if fam == "rarity_s" and v >= 15:
+                    f["good_suffix"] += 1
+            elif fam in FLAT_FAMILIES:
+                f["flats"] += 1
+                if m.tier == 1:
+                    f["t1flats"] += 1
+                if m.tier and m.tier <= 2:
+                    f["t2flats"] += 1
+                if m.tier and m.tier <= 3:
+                    f["t3flats"] += 1
+                key = {"phys_att": "phys", "fire_att": "fire", "cold_att": "cold", "ltng_att": "ltng"}[fam]
+                f[key] = v
+            elif fam == "cast_speed":
+                f["cast"] = v
+            elif fam == "attack_speed":
+                f["attack_speed"] = v
+                f["good_suffix"] += 1
+            elif fam == "skill_speed":
+                f["skill_speed"] = v
+                f["good_suffix"] += 1
+            elif fam == "spell_full_es":
+                f["spell_full_es"] = v
+            elif fam == "evasion":
+                f["evasion"] = v
+            elif fam == "accuracy":
+                f["accuracy"] = 1
+                f["accuracy_val"] = v
+            elif fam in ("str", "dex", "int", "all_attr"):
+                f["attr"] += v * (3 if fam == "all_attr" else 1)
+                if fam in ("str", "dex", "int"):
+                    f[fam] = v
+                if v >= 24 or (fam == "all_attr" and v >= 10):
+                    f["good_suffix"] += 1
+            elif fam in ("life_leech_amt", "mana_leech_amt"):
+                f["leech_amt"] = v
+            if fam in BRICK_FAMILIES:
+                f["bricks"] += 1
+            if m.desecrated:
+                f["desecrated"] = 1
+            if m.crafted:
+                f["essence"] = 1
+            if m.fractured:
+                f["fractured"] = 1
+        base = self.pool.bases.get(self.base, {})
+        f["rarity_total"] = f["rarity"] + (
+            (base["lo"] + base["hi"]) / 2 if base.get("implicit") == "rarity" else 0
+        )
+        return f
+
+    def __str__(self) -> str:
+        qtag = f"/{self.quality_tag}" if self.quality_tag else ""
+        head = f"{self.rarity} {self.base} i{self.ilvl} q{int(self.quality)}{qtag} cost={self.cost:.1f}ex"
+        mods_str = "\n  ".join(
+            repr(m) for m in sorted(self.mods, key=lambda m: (m.side != "prefix", m.family))
+        )
+        return head + ("\n  " + mods_str if mods_str else "\n  (no mods)")
+
+
+def evaluate_expr(expr: str, feats: dict[str, Any]) -> bool:
+    try:
+        return bool(eval(expr, {"__builtins__": {}}, dict(feats)))
+    except Exception as e:
+        raise SystemExit(f"bad expression {expr!r}: {e}")
+
+
+class Valuer:
+    def __init__(self, rules: dict[str, Any]):
+        self.rules = rules["rules"]
+
+    def value(self, item: Item) -> tuple[float, float, str]:
+        f = item.features()
+        for r in self.rules:
+            if evaluate_expr(r["when"], f):
+                return float(r["floor"]), float(r["patient"]), r["name"]
+        return 0.0, 0.0, "unvalued"
+
+
+# --- In-game Ctrl+C item parser ----------------------------------------------
+_MOD_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("life", re.compile(r"\+(\d+)\s+to maximum Life", re.I)),
+    ("mana", re.compile(r"\+(\d+)\s+to maximum Mana", re.I)),
+    ("evasion", re.compile(r"\+(\d+)\s+to Evasion Rating", re.I)),
+    ("accuracy", re.compile(r"\+(\d+)\s+to Accuracy Rating", re.I)),
+    ("phys_att", re.compile(r"Adds\s+(\d+)\s+to\s+(\d+)\s+Physical Damage to Attacks", re.I)),
+    ("fire_att", re.compile(r"Adds\s+(\d+)\s+to\s+(\d+)\s+Fire Damage to Attacks", re.I)),
+    ("cold_att", re.compile(r"Adds\s+(\d+)\s+to\s+(\d+)\s+Cold Damage to Attacks", re.I)),
+    ("ltng_att", re.compile(r"Adds\s+(\d+)\s+to\s+(\d+)\s+Lightning Damage to Attacks", re.I)),
+    ("all_res", re.compile(r"\+(\d+)%\s+to all Elemental Resistances", re.I)),
+    ("hyb_fire_chaos", re.compile(r"\+(\d+)%\s+to Fire and Chaos Resistances", re.I)),
+    ("hyb_cold_chaos", re.compile(r"\+(\d+)%\s+to Cold and Chaos Resistances", re.I)),
+    ("hyb_ltng_chaos", re.compile(r"\+(\d+)%\s+to Lightning and Chaos Resistances", re.I)),
+    ("fire_res", re.compile(r"\+(\d+)%\s+to Fire Resistance", re.I)),
+    ("cold_res", re.compile(r"\+(\d+)%\s+to Cold Resistance", re.I)),
+    ("ltng_res", re.compile(r"\+(\d+)%\s+to Lightning Resistance", re.I)),
+    ("chaos_res", re.compile(r"\+(\d+)%\s+to Chaos Resistance", re.I)),
+    ("rarity_s", re.compile(r"(\d+)%\s+increased Rarity of Items found", re.I)),
+    ("attack_speed", re.compile(r"(\d+)%\s+increased Attack Speed", re.I)),
+    ("skill_speed", re.compile(r"(\d+)%\s+increased Skill Speed", re.I)),
+    ("cast_speed", re.compile(r"(\d+)%\s+increased Cast Speed", re.I)),
+    ("str", re.compile(r"\+(\d+)\s+to Strength(?!\s+and)", re.I)),
+    ("dex", re.compile(r"\+(\d+)\s+to Dexterity(?!\s+and)", re.I)),
+    ("int", re.compile(r"\+(\d+)\s+to Intelligence", re.I)),
+    ("all_attr", re.compile(r"\+(\d+)\s+to all Attributes", re.I)),
+    ("fire_pct", re.compile(r"(\d+)%\s+increased Fire Damage", re.I)),
+    ("cold_pct", re.compile(r"(\d+)%\s+increased Cold Damage", re.I)),
+    ("ltng_pct", re.compile(r"(\d+)%\s+increased Lightning Damage", re.I)),
+    ("chaos_pct", re.compile(r"(\d+)%\s+increased Chaos Damage", re.I)),
+    ("life_regen", re.compile(r"(\d+(?:\.\d+)?)\s+Life Regeneration", re.I)),
+    ("mana_regen", re.compile(r"(\d+)%\s+increased Mana Regeneration", re.I)),
+    ("life_leech", re.compile(r"Leech\s+(\d+(?:\.\d+)?)%.*as Life", re.I)),
+    ("mana_leech", re.compile(r"Leech\s+(\d+(?:\.\d+)?)%.*as Mana", re.I)),
+    ("life_kill", re.compile(r"Gain\s+(\d+)\s+Life per Enemy Killed", re.I)),
+    ("mana_kill", re.compile(r"Gain\s+(\d+)\s+Mana per Enemy Killed", re.I)),
+    ("light_radius", re.compile(r"(\d+)%\s+increased Light Radius", re.I)),
+]
+
+
+def _infer_tier(pool: Pool, fam_name: str, val: int) -> tuple[str, int, int, int, int, str, list[str]]:
+    if fam_name in pool._by_family:
+        side, fam = pool.find_family(fam_name)
+        best = fam["tiers"][0]
+        for t in fam["tiers"]:
+            if t[2] <= val <= t[3]:
+                best = t
+                break
+            if abs((t[2] + t[3]) / 2 - val) < abs((best[2] + best[3]) / 2 - val):
+                best = t
+        return side, best[0], best[1], best[2], best[3], fam["text"], fam.get("tags", [])
+    side = "suffix" if fam_name in ("attack_speed", "skill_speed") or fam_name.startswith("hyb_") else "prefix"
+    return side, 1, 65, val, val, f"{fam_name} #", list(pool.family_tags(fam_name))
+
+
+def parse_item_text(text: str, pool: Pool, default_base: str = "Gold Ring", default_ilvl: int = 82) -> Item:
+    """Parse either full PoE 2 Ctrl+C clipboard text or semicolon-separated mods."""
+    lines = [ln.strip() for ln in re.split(r"[\r\n;]+", text) if ln.strip()]
+    base = default_base
+    ilvl = default_ilvl
+    rarity = None
+    quality = 0
+    quality_tag = None
+
+    for ln in lines:
+        if ln.startswith("Rarity:"):
+            rarity = ln.split(":", 1)[1].strip().lower()
+        elif ln.startswith("Item Level:"):
+            m = re.search(r"(\d+)", ln)
+            if m:
+                ilvl = int(m.group(1))
+        elif ln.startswith("Quality"):
+            m = re.search(r"\+(\d+)%", ln)
+            if m:
+                quality = int(m.group(1))
+            tm = re.search(r"\(([^)]+)\)", ln)
+            if tm:
+                qname = tm.group(1).lower()
+                for tag in ("attack", "physical", "fire", "cold", "lightning", "chaos", "life", "mana", "defence", "attribute", "caster", "speed"):
+                    if tag in qname:
+                        quality_tag = tag
+                        break
+        else:
+            for b in pool.bases:
+                if b.lower() == ln.lower():
+                    base = b
+                    break
+
+    it = Item(base, ilvl, pool)
+    it.quality = quality
+    it.quality_tag = quality_tag
+
+    # Skip implicits when full clipboard blocks are present (sections separated by --------)
+    mod_lines = lines
+    if "--------" in text:
+        blocks = [b.strip() for b in text.split("--------") if b.strip()]
+        # Explicit mods are normally in the last block containing +/- stat lines
+        candidate_blocks = [
+            b for b in blocks
+            if not b.startswith(("Item Class:", "Requirements:", "Item Level:", "Sockets:"))
+            and "(implicit)" not in b.lower()
+        ]
+        if candidate_blocks:
+            mod_lines = [ln.strip() for ln in candidate_blocks[-1].splitlines() if ln.strip()]
+
+    for ln in mod_lines:
+        if "(implicit)" in ln.lower():
+            continue
+        fractured = "(fractured)" in ln.lower()
+        desecrated = "(desecrated)" in ln.lower()
+        crafted = "(crafted)" in ln.lower()
+        clean = re.sub(r"\s*\([^)]*\)\s*", " ", ln).strip()
+        for fam_name, pat in _MOD_PATTERNS:
+            m = pat.search(clean)
+            if m:
+                if len(m.groups()) == 2:
+                    val = int(round((float(m.group(1)) + float(m.group(2))) / 2.0))
+                else:
+                    val = int(round(float(m.group(1))))
+                # Distinguish prefix vs suffix rarity if one already exists
+                if fam_name == "rarity_s" and "rarity_s" in it.families():
+                    fam_name = "rarity_p"
+                side, tier, milvl, lo, hi, mtext, tags = _infer_tier(pool, fam_name, val)
+                it.mods.append(Mod(
+                    fam_name, side, tier, milvl, val, mtext, tags,
+                    crafted=crafted, desecrated=desecrated, fractured=fractured, lo=lo, hi=hi,
+                ))
+                break
+
+    if rarity in ("normal", "magic", "rare"):
+        it.rarity = rarity
+    else:
+        it.rarity = "normal" if not it.mods else ("magic" if len(it.mods) <= 2 and len(it.side("prefix")) <= 1 and len(it.side("suffix")) <= 1 else "rare")
+    return it

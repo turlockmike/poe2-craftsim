@@ -1,0 +1,664 @@
+"""PoE 2 (0.5.5) crafting action engine for single crafts and batch profit funnels."""
+from __future__ import annotations
+
+import random
+from typing import Any
+
+from .model import (
+    CATALYST_TAG_MAP,
+    CURRENCY_MIN_ILVL,
+    DEFAULT_LICH_WEIGHT,
+    OMEN_POOL,
+    Item,
+    Mod,
+    Pool,
+    Valuer,
+    catalyst_factor,
+    catalyst_gain,
+    evaluate_expr,
+)
+
+
+def _draw_desecrate_offer(
+    entries: list[dict[str, Any]],
+    k: int = 3,
+    rng: random.Random | None = None,
+) -> list[dict[str, Any]]:
+    """Weighted draw of `k` distinct modifier families without replacement."""
+    r = rng if rng is not None else random
+    pool = list(entries)
+    offer: list[dict[str, Any]] = []
+    while len(offer) < k and pool:
+        weights = [e["weight"] for e in pool]
+        chosen = r.choices(pool, weights)[0]
+        offer.append(chosen)
+        fam = chosen["family"]
+        pool = [e for e in pool if e["family"] != fam]
+    return offer
+
+
+class Crafter:
+    def __init__(
+        self,
+        recipe: dict[str, Any],
+        pool: Pool | dict[str, Any],
+        valuer: Valuer | None,
+        prices: dict[str, float],
+        rng: random.Random | None = None,
+    ):
+        self.recipe = recipe
+        self.pool = pool if isinstance(pool, Pool) else Pool(pool)
+        self.valuer = valuer
+        self.prices = prices
+        self.rng = rng
+        # Verified PoE 2 0.5.x floors: Greater=35, Perfect=50, Ancient Bone=40
+        # Recipes can still override via greater_min_ilvl / perfect_min_ilvl.
+        self.gmin = int(recipe.get("greater_min_ilvl", CURRENCY_MIN_ILVL["greater"]))
+        self.pmin = int(recipe.get("perfect_min_ilvl", CURRENCY_MIN_ILVL["perfect"]))
+        self.ancient_min = int(recipe.get("ancient_min_ilvl", CURRENCY_MIN_ILVL["ancient_bone"]))
+        self.lich_weight = float(recipe.get("lich_weight", DEFAULT_LICH_WEIGHT))
+        self.family_exemption = bool(recipe.get("family_exemption", True))
+
+    def _r(self) -> Any:
+        return self.rng if self.rng is not None else random
+
+    def price(self, name: str, default: float | None = None) -> float:
+        if name in self.prices:
+            return float(self.prices[name])
+        if default is not None:
+            return float(default)
+        raise SystemExit(f"no price for {name!r}; add it to sim/prices.json or recipe 'prices'")
+
+    def pay(self, item: Item, name: str, qty: float = 1, default: float | None = None) -> float:
+        c = self.price(name, default) * qty
+        item.cost += c
+        return c
+
+    def start(self) -> Item:
+        s = self.recipe["start"]
+        it = Item(s["base"], int(s.get("ilvl", 82)), self.pool)
+        it.cost += float(s.get("cost", 0))
+        it.quality = float(s.get("quality", 0))
+        it.quality_tag = s.get("quality_tag")
+        for spec in s.get("mods", []):
+            self.add_specified(it, spec)
+        it.rarity = s.get(
+            "rarity",
+            "normal" if not it.mods else ("magic" if len(it.mods) <= 2 else "rare"),
+        )
+        return it
+
+    def add_specified(self, it: Item, spec: dict[str, Any]) -> None:
+        side, fam = self.pool.find_family(spec["family"])
+        allowed_tiers = spec.get("tiers")
+        tiers = [
+            t for t in fam["tiers"]
+            if (allowed_tiers is None or t[0] in allowed_tiers) and t[1] <= it.ilvl
+        ]
+        if not tiers:
+            raise SystemExit(f"no tiers for {spec}")
+        r = self._r()
+        t = r.choice(tiers) if spec.get("uniform") else r.choices(tiers, [x[4] or 1 for x in tiers])[0]
+        val = int(spec.get("value", r.randint(t[2], t[3])))
+        it.mods.append(Mod(
+            fam["family"], side, t[0], t[1], val, fam["text"], fam.get("tags", []),
+            fractured=bool(spec.get("fractured", False)),
+            crafted=bool(spec.get("crafted", False)),
+            desecrated=bool(spec.get("desecrated", False)),
+            lo=t[2], hi=t[3],
+        ))
+
+    def _grade_min_ilvl(self, grade: str | None) -> int:
+        if grade == "greater":
+            return self.gmin
+        if grade == "perfect":
+            return self.pmin
+        return 0
+
+    # --- Basic & Currency Ops ------------------------------------------------
+    def op_transmute(self, it: Item, st: dict[str, Any]) -> bool:
+        if it.rarity != "normal":
+            return False
+        grade = st.get("grade")
+        name = {
+            "greater": "Greater Orb of Transmutation",
+            "perfect": "Perfect Orb of Transmutation",
+        }.get(grade, "Orb of Transmutation")
+        self.pay(it, name, default=1)
+        it.rarity = "magic"
+        it.roll(min_ilvl=self._grade_min_ilvl(grade), family_exemption=self.family_exemption, rng=self.rng)
+        return True
+
+    def op_augment(self, it: Item, st: dict[str, Any]) -> bool:
+        if it.rarity != "magic" or it.nmods() >= 2:
+            return False
+        grade = st.get("grade")
+        name = {
+            "greater": "Greater Orb of Augmentation",
+            "perfect": "Perfect Orb of Augmentation",
+        }.get(grade, "Orb of Augmentation")
+        self.pay(it, name, default=1)
+        it.roll(min_ilvl=self._grade_min_ilvl(grade), family_exemption=self.family_exemption, rng=self.rng)
+        return True
+
+    def op_regal(self, it: Item, st: dict[str, Any]) -> bool:
+        if it.rarity != "magic":
+            return False
+        grade = st.get("grade")
+        side = st.get("side")
+        name = {
+            "greater": "Greater Regal Orb",
+            "perfect": "Perfect Regal Orb",
+        }.get(grade, "Regal Orb")
+        self.pay(it, name, default=1.2)
+        if side:
+            omen = "Omen of Sinistral Coronation" if side == "prefix" else "Omen of Dextral Coronation"
+            self.pay(it, omen, default=5)
+        it.rarity = "rare"
+        it.roll(
+            side=side,
+            min_ilvl=self._grade_min_ilvl(grade),
+            homogenise=bool(st.get("homogenise", False)),
+            family_exemption=self.family_exemption,
+            rng=self.rng,
+        )
+        return True
+
+    def op_exalt(self, it: Item, st: dict[str, Any], grade: str | None = None, force_catalyse: bool = False) -> bool:
+        """Unified Exalt supporting grade (normal/greater/perfect), side (Sinistral/Dextral),
+        Omen of Catalysing Exaltation (`catalyse=True`), Omen of Greater Exaltation (`double=True`),
+        and `homogenise=True`."""
+        grade = grade or st.get("grade")
+        if it.rarity != "rare":
+            return False
+        mp, ms = it.max_affixes()
+        if it.nmods() >= mp + ms:
+            return False
+        side = st.get("side")
+        if side and not it.open_side(side):
+            return False
+
+        catalyse = force_catalyse or bool(st.get("catalyse", False))
+        if catalyse and (it.quality <= 0 or not it.quality_tag):
+            return False
+
+        double = bool(st.get("double", False))
+        count = 2 if double else 1
+        if side and it.open_slots(side) < count:
+            count = it.open_slots(side)
+        elif not side and (mp + ms - it.nmods()) < count:
+            count = mp + ms - it.nmods()
+        if count <= 0:
+            return False
+
+        name = {
+            "greater": "Greater Exalted Orb",
+            "perfect": "Perfect Exalted Orb",
+        }.get(grade, "Exalted Orb")
+        mi = self._grade_min_ilvl(grade)
+
+        self.pay(it, name, default=1)
+        if side:
+            # In PoE 2: Sinistral = Prefix, Dextral = Suffix
+            # (Keep backward-compatible pricing lookup for both omens)
+            omen = "Omen of Sinistral Exaltation" if side == "prefix" else "Omen of Dextral Exaltation"
+            self.pay(it, omen, default=5)
+        if double:
+            self.pay(it, "Omen of Greater Exaltation", default=10)
+
+        bias_tag = None
+        bias = 1.0
+        if catalyse:
+            self.pay(it, "Omen of Catalysing Exaltation", default=16)
+            bias_tag = it.quality_tag
+            if "bias" in st:
+                bias = max(1.0, float(st["bias"]) * (it.quality / 20.0))
+            elif "cat_exalt_bias" in self.recipe:
+                bias = max(1.0, float(self.recipe["cat_exalt_bias"]) * (it.quality / 20.0))
+            else:
+                bias = catalyst_factor(it.quality)
+
+        homog = bool(st.get("homogenise", False))
+        added_any = False
+        for _ in range(count):
+            m = it.roll(
+                side=side,
+                min_ilvl=mi,
+                bias_tag=bias_tag,
+                bias=bias,
+                homogenise=homog,
+                family_exemption=self.family_exemption,
+                rng=self.rng,
+            )
+            if m is not None:
+                added_any = True
+
+        if added_any and catalyse:
+            it.quality = 0
+            it.quality_tag = None
+        return added_any
+
+    def op_greater_exalt(self, it: Item, st: dict[str, Any]) -> bool:
+        return self.op_exalt(it, st, grade="greater")
+
+    def op_perfect_exalt(self, it: Item, st: dict[str, Any]) -> bool:
+        return self.op_exalt(it, st, grade="perfect")
+
+    def op_cat_exalt(self, it: Item, st: dict[str, Any]) -> bool:
+        """Omen of Catalysing Exaltation (now supports `grade` and `side`!)."""
+        return self.op_exalt(it, st, grade=st.get("grade"), force_catalyse=True)
+
+    def op_chaos(self, it: Item, st: dict[str, Any]) -> bool:
+        """Chaos Orb (normal/greater/perfect), with optional `side` (Sinistral/Dextral Erasure)
+        and `whittle=True` (Omen of Whittling removes lowest required-ilvl mod)."""
+        if it.rarity != "rare" or not it.mods:
+            return False
+        grade = st.get("grade")
+        side = st.get("side")
+        whittle = bool(st.get("whittle", False))
+
+        pool = [m for m in it.mods if not m.fractured]
+        if side:
+            pool = [m for m in pool if m.side == side]
+        if not pool:
+            return False
+
+        name = {
+            "greater": "Greater Chaos Orb",
+            "perfect": "Perfect Chaos Orb",
+        }.get(grade, "Chaos Orb")
+        self.pay(it, name, default=25)
+        if side:
+            omen = "Omen of Sinistral Erasure" if side == "prefix" else "Omen of Dextral Erasure"
+            self.pay(it, omen, default=1000)
+        if whittle:
+            self.pay(it, "Omen of Whittling", default=1000)
+            low = min(1 if m.unrevealed else m.ilvl for m in pool)
+            pool = [m for m in pool if (1 if m.unrevealed else m.ilvl) == low]
+
+        gone = self._r().choice(pool)
+        it.remove(gone)
+        it.roll(
+            min_ilvl=self._grade_min_ilvl(grade),
+            family_exemption=self.family_exemption,
+            rng=self.rng,
+        )
+        return True
+
+    def op_annul(self, it: Item, st: dict[str, Any]) -> bool:
+        """Orb of Annulment with optional `side` (Sinistral/Dextral Annulment),
+        `desecrated_only=True` (Omen of Light), and `count=2` (Greater Annulment)."""
+        side = st.get("side")
+        desecrated_only = bool(st.get("desecrated_only", False) or st.get("omen") == "Omen of Light")
+        count = int(st.get("count", 1))
+
+        pool = [m for m in it.mods if not m.fractured]
+        if side:
+            pool = [m for m in pool if m.side == side]
+        if desecrated_only:
+            pool = [m for m in pool if m.desecrated]
+        if not pool:
+            return False
+
+        self.pay(it, "Orb of Annulment", default=165)
+        if side:
+            omen = "Omen of Sinistral Annulment" if side == "prefix" else "Omen of Dextral Annulment"
+            self.pay(it, omen, default=1000)
+        if desecrated_only:
+            self.pay(it, "Omen of Light", default=1000)
+        if count >= 2:
+            self.pay(it, "Omen of Greater Annulment", default=200)
+
+        for _ in range(min(count, len(pool))):
+            gone = self._r().choice(pool)
+            it.remove(gone)
+            pool.remove(gone)
+        return True
+
+    def op_whittle(self, it: Item, st: dict[str, Any]) -> bool:
+        """Omen of Whittling.
+
+        In PoE 2, Omen of Whittling pairs with a Chaos Orb (removes lowest-ilvl
+        mod and rolls a new mod). Set `"mode": "annul"` only if you need the
+        legacy annul-only behavior.
+        """
+        if st.get("mode") == "annul":
+            pool = [m for m in it.mods if not m.fractured]
+            if not pool:
+                return False
+            self.pay(it, "Orb of Annulment", default=165)
+            self.pay(it, "Omen of Whittling", default=1000)
+            low = min(1 if m.unrevealed else m.ilvl for m in pool)
+            it.remove(self._r().choice([m for m in pool if (1 if m.unrevealed else m.ilvl) == low]))
+            return True
+        st2 = dict(st)
+        st2["whittle"] = True
+        return self.op_chaos(it, st2)
+
+    def op_essence(self, it: Item, st: dict[str, Any]) -> bool:
+        """Essences & Alloys.
+
+        - Lesser / Normal / Greater: upgrades Normal->Magic or Magic->Rare,
+          adding the guaranteed mod (no conflict, open slot required).
+        - Perfect / Corrupted / Alloy (`replaces=True`): on Rare items, removes
+          one non-fractured mod (respecting `side` via Sinistral/Dextral
+          Crystallisation, or freeing the target affix if full) and adds the
+          guaranteed `crafted=True` mod (max 1 crafted mod per item).
+        """
+        name = st["name"]
+        e = self.pool.essences.get(name)
+        if not e:
+            raise SystemExit(f"essence {name!r} not in pool file")
+
+        replaces = bool(e.get("replaces", False)) or name.startswith(("Perfect Essence", "Essence of the Breach")) or "Alloy" in name
+        target_side = e["side"]
+        fam_name = e["family"]
+
+        if not replaces:
+            if it.rarity == "rare" or fam_name in it.families():
+                return False
+            next_rarity = "magic" if it.rarity == "normal" else "rare"
+            mp, ms = it.max_affixes(next_rarity)
+            cap = mp if target_side == "prefix" else ms
+            if len(it.side(target_side)) >= cap:
+                return False
+            self.pay(it, name)
+            try:
+                _, fam = self.pool.find_family(fam_name)
+                text = e.get("text", fam["text"])
+                tags = e.get("tags", fam.get("tags", []))
+            except KeyError:
+                text = e.get("text", f"{fam_name} #")
+                tags = e.get("tags", list(self.pool.family_tags(fam_name)))
+            val = self._r().randint(e["lo"], e["hi"])
+            it.mods.append(Mod(
+                fam_name, target_side, 0, e["ilvl"], val, text, tags,
+                crafted=bool(e.get("crafted", False)),
+                lo=e["lo"], hi=e["hi"],
+                max_quality_bonus=int(e.get("max_quality_bonus", 0)),
+            ))
+            it.rarity = next_rarity
+            return True
+
+        # Perfect / Corrupted Essence / Alloy (Rare swap)
+        if it.rarity != "rare" or it.has_crafted():
+            return False
+        remove_side = st.get("remove_side") or st.get("side")
+        if remove_side is None and not it.open_side(target_side):
+            remove_side = target_side
+        rem_pool = [m for m in it.mods if not m.fractured and (remove_side is None or m.side == remove_side)]
+        if not rem_pool:
+            return False
+
+        self.pay(it, name)
+        if st.get("remove_side") or st.get("side"):
+            rs = st.get("remove_side") or st.get("side")
+            omen = "Omen of Sinistral Crystallisation" if rs == "prefix" else "Omen of Dextral Crystallisation"
+            self.pay(it, omen, default=200)
+
+        gone = self._r().choice(rem_pool)
+        it.remove(gone)
+        if fam_name in it.families() or not it.open_side(target_side):
+            return False
+
+        try:
+            _, fam = self.pool.find_family(fam_name)
+            text = e.get("text", fam["text"])
+            tags = e.get("tags", fam.get("tags", []))
+        except KeyError:
+            text = e.get("text", f"{fam_name} #")
+            tags = e.get("tags", list(self.pool.family_tags(fam_name)))
+        val = self._r().randint(e["lo"], e["hi"])
+        it.mods.append(Mod(
+            fam_name, target_side, 0, e["ilvl"], val, text, tags,
+            crafted=True,
+            lo=e["lo"], hi=e["hi"],
+            max_quality_bonus=int(e.get("max_quality_bonus", 0)),
+        ))
+        return True
+
+    def op_desecrate(self, it: Item, st: dict[str, Any]) -> bool:
+        """Abyssal Bone + Well of Souls reveal (+ Abyssal Echoes + optional Omen of Light retry loop).
+
+        Options:
+        - `bone`: Gnawed / Preserved / Ancient Collarbone (Ancient applies min_ilvl=40)
+        - `side`: "prefix" | "suffix" (forces side via Sinistral/Dextral Necromancy if `omen` given)
+        - `pool` / `pool_omen`: "ulaman" | "amanamu" | "kurgal" -> faction-exclusive pool
+        - `include_normal`: defaults to True when no faction omen is used, False with faction omen
+        - `prefer`: list of family names OR `{"family": ..., "max_tier": ...}` dicts in priority order
+        - `echoes`: max Omen of Abyssal Echoes rerolls per bone (default 0)
+        - `light_retries`: max `Omen of Light + Annul` retries if reveal fails `accept` / `prefer` (default 0)
+        - `accept`: optional feature expression (e.g. `"t2flats >= 3"`) determining when a reveal is good enough
+          to stop `light_retries` (defaults to matching any item in `prefer`)
+        - `unrevealed_only`: if True, leaves an unrevealed slot (for 1-in-3 Fracturing Orb tech)
+        """
+        if it.rarity != "rare":
+            return False
+        if it.has_desecrated():
+            return False
+
+        bone = st.get("bone", "Preserved Collarbone")
+        side = st.get("side")
+        if side is None:
+            open_sides = [s for s in ("prefix", "suffix") if it.open_side(s)]
+            side = self._r().choice(open_sides) if open_sides else self._r().choice(["prefix", "suffix"])
+
+        # Handle full side (bone removes a random non-fractured mod on that side if allow_full)
+        if not it.open_side(side):
+            if not st.get("allow_full", False):
+                return False
+            rem_pool = [m for m in it.mods if not m.fractured and m.side == side]
+            if not rem_pool:
+                return False
+            it.remove(self._r().choice(rem_pool))
+
+        poolname = st.get("pool") or OMEN_POOL.get(st.get("pool_omen", ""), None)
+        include_normal = st.get("include_normal", None)
+        min_ilvl = self.ancient_min if "Ancient" in bone else int(st.get("min_ilvl", 0))
+        lich_weight = float(st.get("lich_weight", self.lich_weight))
+
+        if st.get("unrevealed_only", False):
+            self.pay(it, bone)
+            if st.get("omen"):
+                self.pay(it, st["omen"])
+            it.mods.append(Mod(
+                "__unrevealed__", side, 0, 1, 0, "Unrevealed Desecrated Modifier",
+                desecrated=True, unrevealed=True,
+            ))
+            return True
+
+        prefer = st.get("prefer", [])
+        accept_expr = st.get("accept")
+        max_echoes = int(st.get("echoes", 0))
+        max_light = int(st.get("light_retries", 0))
+
+        def _matches_pref(entry: dict[str, Any], pref: Any) -> bool:
+            if isinstance(pref, str):
+                return entry["family"] == pref
+            if isinstance(pref, dict):
+                if entry["family"] != pref.get("family"):
+                    return False
+                mt = pref.get("max_tier")
+                if mt is not None and entry["tier"] > 0 and entry["tier"] > mt:
+                    return False
+                return True
+            return False
+
+        def _pick_from_offer(offer: list[dict[str, Any]]) -> tuple[dict[str, Any], bool]:
+            for pref in prefer:
+                matches = [o for o in offer if _matches_pref(o, pref)]
+                if matches:
+                    # Pick best tier (lowest tier number > 0, else first)
+                    best = min(matches, key=lambda o: (o["tier"] if o["tier"] > 0 else 99, -o["hi"]))
+                    return best, True
+            return self._r().choice(offer), False
+
+        attempt = 0
+        while True:
+            options = it.desecrated_candidates(
+                side=side,
+                poolname=poolname,
+                include_normal=include_normal,
+                lich_weight=lich_weight,
+                min_ilvl=min_ilvl,
+                family_exemption=self.family_exemption,
+            )
+            if not options:
+                return False
+
+            self.pay(it, bone)
+            if st.get("omen"):
+                self.pay(it, st["omen"])
+            if st.get("pool_omen"):
+                self.pay(it, st["pool_omen"], default=1.5)
+
+            rerolls = max_echoes
+            while True:
+                offer = _draw_desecrate_offer(options, k=3, rng=self.rng)
+                pick, hit_pref = _pick_from_offer(offer)
+                if hit_pref or rerolls <= 0:
+                    break
+                rerolls -= 1
+                self.pay(it, "Omen of Abyssal Echoes", default=110)
+
+            val = self._r().randint(pick["lo"], pick["hi"])
+            mod = Mod(
+                pick["family"], side, pick["tier"],
+                int(st.get("mod_ilvl", pick["ilvl"])),
+                val, pick["text"], pick["tags"],
+                desecrated=True, lo=pick["lo"], hi=pick["hi"],
+            )
+            it.mods.append(mod)
+
+            accepted = evaluate_expr(accept_expr, it.features()) if accept_expr else hit_pref
+            if accepted or attempt >= max_light:
+                return True
+
+            # Retry via Omen of Light + Orb of Annulment (removes ONLY the desecrated mod)
+            attempt += 1
+            self.pay(it, "Omen of Light", default=1000)
+            self.pay(it, "Orb of Annulment", default=165)
+            it.remove(mod)
+
+    def op_catalyst(self, it: Item, st: dict[str, Any]) -> bool:
+        """Apply Catalysts using exact Craft-of-Exile ilvl quality gain (or explicit `per_use`)."""
+        name = st["name"]
+        tag = st.get("tag") or CATALYST_TAG_MAP.get(name)
+        if not tag:
+            raise SystemExit(f"catalyst step needs 'tag' for {name!r}")
+        if it.quality_tag and it.quality_tag != tag:
+            it.quality = 0
+        it.quality_tag = tag
+
+        target_q = float(st.get("target", it.max_quality))
+        target_q = min(target_q, float(it.max_quality))
+        until_cap = bool(st.get("until_cap", "uses" not in st))
+        max_uses = int(st.get("uses", 50 if until_cap else 1))
+        per_override = st.get("per_use", self.recipe.get("catalyst_per_use"))
+
+        applied = False
+        for _ in range(max_uses):
+            if it.quality >= target_q - 1e-9:
+                break
+            self.pay(it, name)
+            gain = float(per_override) if per_override is not None else float(catalyst_gain(it.ilvl, self.rng))
+            it.quality = min(float(it.max_quality), it.quality + gain)
+            applied = True
+        return applied
+
+    def op_fracture(self, it: Item, st: dict[str, Any]) -> bool:
+        """Fracturing Orb: requires Rare with >= 4 explicit mods (unrevealed slots count
+        toward the 4-mod minimum but cannot be selected -> 1-in-3 trick)."""
+        if it.rarity != "rare" or it.has_fractured() or it.nmods() < 4:
+            return False
+        cands = [m for m in it.mods if not m.fractured and not m.unrevealed]
+        if not cands:
+            return False
+        self.pay(it, "Fracturing Orb", default=2000)
+        chosen = self._r().choice(cands)
+        chosen.fractured = True
+        return True
+
+    def op_divine(self, it: Item, st: dict[str, Any]) -> bool:
+        if not it.mods:
+            return False
+        self.pay(it, "Divine Orb", default=270)
+        r = self._r()
+        for m in it.mods:
+            if not m.unrevealed and m.hi > m.lo:
+                m.value = r.randint(m.lo, m.hi)
+        return True
+
+    # --- Control Flow & Funnel Telemetry -------------------------------------
+    def op_gate(self, it: Item, st: dict[str, Any]) -> Any:
+        """Named funnel gate (e.g. Gate #1 Suffix / Gate #2 Prefix).
+
+        Checks `pass_when`:
+        - If True: marks `it.stage_reached = name` and continues.
+        - If False: stops immediately, tagging `exit_reason = "mid"` if `mid_when`
+          is True else `"brick"`.
+        """
+        name = st.get("name", "gate")
+        feats = it.features()
+        if evaluate_expr(st["pass_when"], feats):
+            it.stage_reached = name
+            return True
+        mid_when = st.get("mid_when")
+        if mid_when and evaluate_expr(mid_when, feats):
+            it.exit_reason = f"{name}:mid"
+        else:
+            it.exit_reason = f"{name}:brick"
+        return "STOP"
+
+    def op_stop_if(self, it: Item, st: dict[str, Any]) -> Any:
+        if evaluate_expr(st["when"], it.features()):
+            it.exit_reason = st.get("label", "stopped")
+            return "STOP"
+        return True
+
+    op_abort_if = op_stop_if
+
+    def op_branch(self, it: Item, st: dict[str, Any]) -> Any:
+        steps = st["then"] if evaluate_expr(st["when"], it.features()) else st.get("else", [])
+        return self.run_steps(it, steps)
+
+    def op_loop(self, it: Item, st: dict[str, Any]) -> Any:
+        max_iters = int(st.get("max_iters", 20))
+        until = st.get("until")
+        steps = st.get("steps", [])
+        for _ in range(max_iters):
+            if until and evaluate_expr(until, it.features()):
+                break
+            r = self.run_steps(it, steps)
+            if r == "STOP":
+                return "STOP"
+        return True
+
+    def run_steps(self, it: Item, steps: list[dict[str, Any]]) -> Any:
+        for st in steps:
+            if "when" in st and st["op"] not in ("stop_if", "abort_if", "branch"):
+                if not evaluate_expr(st["when"], it.features()):
+                    continue
+            fn = getattr(self, "op_" + st["op"], None)
+            if not fn:
+                raise SystemExit(f"unknown op {st['op']!r}")
+            until = st.get("until")
+            reps = int(st.get("times", 1)) if not until else int(st.get("max_reps", 50))
+            for _ in range(reps):
+                if until and evaluate_expr(until, it.features()):
+                    break
+                r = fn(it, st)
+                it.log.append((st["op"], r))
+                if r == "STOP":
+                    return "STOP"
+                if r is False:
+                    break
+        return True
+
+    def craft(self) -> Item:
+        it = self.start()
+        r = self.run_steps(it, self.recipe.get("steps", []))
+        if r != "STOP":
+            it.stage_reached = "finished"
+            it.exit_reason = "finished"
+        return it

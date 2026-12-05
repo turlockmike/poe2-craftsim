@@ -1,0 +1,155 @@
+{
+ "_doc": "Valuation rules for finished rings, in exalted. Evaluated top to bottom; the FIRST rule whose 'when' expression is true sets the value. 'floor' = instant-buyout cheapest-10 median observed on 11 Sep 2026; 'patient' = what a listing at the high end has actually fetched (list-high / patient sale benchmarks). Variables available in 'when': base, ilvl, life, mana, allres, res (highest single ele res), nres (# of single ele res mods), tres (sum of single res), chaos (chaos res incl. hybrids), hyb (1 if desecrated hybrid X+chaos res), rarity (sum of explicit rarity mods), rarity_total (incl. Gold implicit), flats (# of flat-to-attack mods), t1flats (# flats at tier 1), t2flats (# flats at tier<=2), phys, fire, cold, ltng (avg flat values), cast, skill_speed, spell_full_es, evasion, accuracy (1 if present), leech_amt, nmods, bricks (# of evasion/accuracy/%ele-dmg/regen/on-kill mods).",
+ "rules": [
+  {
+   "name": "magic/normal leftover (not rare)",
+   "when": "nmods<=2",
+   "floor": 1,
+   "patient": 1
+  },
+  {
+   "name": "attack: 3 T1 flats + rarity",
+   "when": "t1flats>=3 and rarity>=15",
+   "floor": 27000,
+   "patient": 40000
+  },
+  {
+   "name": "attack: 3 T1 flats",
+   "when": "t1flats>=3",
+   "floor": 13500,
+   "patient": 18000
+  },
+  {
+   "name": "attack: 2 T1 flats + rarity>=20 + res>=36",
+   "when": "t1flats>=2 and rarity>=20 and res>=36",
+   "floor": 41000,
+   "patient": 50000
+  },
+  {
+   "name": "attack: 2 T1 flats + T1 res",
+   "when": "t1flats>=2 and res>=41",
+   "floor": 6750,
+   "patient": 9000
+  },
+  {
+   "name": "attack: 2 T1 flats",
+   "when": "t1flats>=2",
+   "floor": 3000,
+   "patient": 5000
+  },
+  {
+   "name": "attack: 3 flats T2 + rarity",
+   "when": "t2flats>=3 and rarity>=15",
+   "floor": 2700,
+   "patient": 5400
+  },
+  {
+   "name": "attack: 2 flats T2 + rarity + res",
+   "when": "t2flats>=2 and rarity>=15 and (res>=30 or allres>=12)",
+   "floor": 400,
+   "patient": 2700
+  },
+  {
+   "name": "attack: 2 flats T2 + res",
+   "when": "t2flats>=2 and (tres>=60 or allres>=12)",
+   "floor": 25,
+   "patient": 540
+  },
+  {
+   "name": "Prismatic: life>=100 + allres>=15 + rarity>=15 + hybrid  [15 listed: floor 20 div, median 35]",
+   "when": "base=='Prismatic Ring' and life>=100 and allres>=15 and rarity>=15 and hyb",
+   "floor": 5320,
+   "patient": 9310
+  },
+  {
+   "name": "Amethyst: life>=100 + allres>=15 + rarity>=15 + hybrid  [4 listed: 10-250 div, thin]",
+   "when": "base=='Amethyst Ring' and life>=100 and allres>=15 and rarity>=15 and hyb",
+   "floor": 2660,
+   "patient": 6000
+  },
+  {
+   "name": "Prismatic/Amethyst: life>=100 + allres>=12 + rarity, no hybrid",
+   "when": "base in ('Prismatic Ring','Amethyst Ring') and life>=100 and allres>=12 and rarity>=15",
+   "floor": 400,
+   "patient": 1300
+  },
+  {
+   "name": "MF: life>=100 + allres>=15 + rarity>=15 + hybrid chaos  [23 listed: floor 15 div, median 32]",
+   "when": "life>=100 and allres>=15 and rarity>=15 and hyb",
+   "floor": 3990,
+   "patient": 8000
+  },
+  {
+   "name": "MF: life>=100 + allres 12-14 + rarity>=15 + hybrid chaos  [6 listed: 9-135 div]",
+   "when": "life>=100 and allres>=12 and rarity>=15 and hyb",
+   "floor": 2400,
+   "patient": 5400
+  },
+  {
+   "name": "MF: life 85-99 + allres>=15 + rarity>=15 + hybrid chaos  [3 listed: 23-360 div, thin]",
+   "when": "life>=85 and allres>=15 and rarity>=15 and hyb",
+   "floor": 2000,
+   "patient": 5400
+  },
+  {
+   "name": "MF: life 85-99 + allres 12-14 + rarity>=15 + hybrid chaos  [1 listed 48 div, thin]",
+   "when": "life>=85 and allres>=12 and rarity>=15 and hyb",
+   "floor": 1300,
+   "patient": 4000
+  },
+  {
+   "name": "MF: life>=85 + single res>=36 + rarity>=15 + hybrid chaos  [253 listed any-res: floor 1 div; patient avg ~4 div]",
+   "when": "life>=85 and res>=36 and rarity>=15 and hyb",
+   "floor": 266,
+   "patient": 1100
+  },
+  {
+   "name": "MF: life>=80 + res>=30 + rarity>=15 + hybrid chaos",
+   "when": "life>=80 and (res>=30 or allres>=9) and rarity>=15 and hyb",
+   "floor": 200,
+   "patient": 800
+  },
+  {
+   "name": "MF: life>=100 + allres>=12 + rarity>=15, no hybrid (open/dud suffix)",
+   "when": "life>=100 and allres>=12 and rarity>=15",
+   "floor": 300,
+   "patient": 1300
+  },
+  {
+   "name": "MF: rarity>=15 + 2 res",
+   "when": "rarity>=15 and (nres>=2 or allres>=12)",
+   "floor": 10,
+   "patient": 100
+  },
+  {
+   "name": "1 T1 flat + rarity + res",
+   "when": "t1flats>=1 and rarity>=15 and (res>=30 or allres>=12)",
+   "floor": 100,
+   "patient": 540
+  },
+  {
+   "name": "1 T1 flat + res",
+   "when": "t1flats>=1 and (res>=30 or allres>=12)",
+   "floor": 25,
+   "patient": 135
+  },
+  {
+   "name": "life + 2 res + chaos (no rarity)",
+   "when": "life>=80 and tres>=60 and chaos>=13",
+   "floor": 25,
+   "patient": 135
+  },
+  {
+   "name": "life + res",
+   "when": "life>=80 and (res>=30 or allres>=12)",
+   "floor": 10,
+   "patient": 50
+  },
+  {
+   "name": "junk rare",
+   "when": "True",
+   "floor": 3,
+   "patient": 15
+  }
+ ]
+}

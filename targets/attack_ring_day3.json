@@ -1,0 +1,23 @@
+{
+ "name": "Day 3-5 Self-Craft Attack Ring (2x T1-2 Flat + Rarity + 2x T1-2 Res)",
+ "pool": "data/ring_pool.json",
+ "prices_file": "data/prices_day3.json",
+ "base": "Gold Ring",
+ "ilvl": 82,
+ "base_cost": 45,
+ "buy_price": 840,
+ "start_rarity": "magic",
+ "start_hits": [0, 2],
+ "targets": [
+  {"label": "T1-2 Flat Lightning", "side": "prefix", "families": ["ltng_att"], "max_tier": 2},
+  {"label": "T1-2 2nd Flat (Phys/Cold/Fire)", "side": "prefix", "families": ["phys_att", "cold_att", "fire_att"], "max_tier": 2},
+  {"label": "T1-2 Fire Res", "side": "suffix", "families": ["fire_res"], "max_tier": 2},
+  {"label": "T1-2 2nd Res/AllRes", "side": "suffix", "families": ["all_res", "ltng_res", "cold_res"], "max_tier": 2},
+  {"label": "Rarity Suffix", "side": "suffix", "families": ["rarity_s"], "max_tier": 1}
+ ],
+ "allow_essences": ["Greater Essence of Opulence"],
+ "allow_catalysts": true,
+ "allow_desecrate": true,
+ "allow_annul": true,
+ "allow_omen_of_light": true
+}

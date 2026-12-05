@@ -1,0 +1,13 @@
+# Local agent notes & live snapshots
+AGENTS.md
+data/prices_live.json
+
+# Python build / cache
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+.pytest_cache/
+*.log
