@@ -68,9 +68,24 @@ Tul's Catalyst (20%) + Catalysing + Greater Exalted Orb +   30.43%     3.3   0.5
 Esh's Catalyst (20%) + Catalysing + Greater Exalted Orb +   30.43%     3.3   0.64 div    2.11 div
 ```
 
-### 4. Stress-test currency prices & pull live `poe.ninja` rates
+### 4. Exact absorbing Markov chains & stop-and-sell counterfactuals (`markov`, `stops`)
 
 ```bash
+# Check whether stopping & selling at Gate #1 / Gate #2 beats pushing on any funnel recipe
+poe2-craftsim stops recipes/keyson_day3_prefix_first.json --n 20000 --seed 42
+
+# Solve an explicit (Q, R) absorbing Markov chain analytically (N = (I - Q)^-1)
+poe2-craftsim markov chains/attack_ring_markov.json
+```
+
+### 5. Multi-slot Craft of Exile 2 pool ingester & live `poe.ninja` prices
+
+```bash
+# Pull CoE2 upstream data and slice ANY PoE 2 slot (amulets, wands, bows, gloves, jewels, focuses...)
+poe2-craftsim fetch-coe2 --out data/coe2_data.json
+poe2-craftsim ingest-slot --list
+poe2-craftsim ingest-slot "Solar Amulet" --ilvl 82 --out data/amulet_pool.json
+
 # Sweep a single currency across 0.5x..3.0x to find exact breakeven
 poe2-craftsim sensitivity recipes/keyson_day3_attack_nolight.json --currency "Greater Essence of Opulence"
 
@@ -101,13 +116,16 @@ src/poe2_craftsim/
   model.py    # Item, Mod, Pool, Valuer, exact catalyst & min-ilvl math, Ctrl+C parser
   ops.py      # Full crafting engine (orbs, omens, essences/alloys, desecrate, gates)
   exact.py    # Exact next-step probabilities & Bellman MDP single-craft solver
+  markov.py   # Exact absorbing Markov chain (Q, R) solver & stop-point counterfactuals
+  coe2.py     # Craft of Exile 2 upstream multi-slot fetcher & pool ingester
   sim.py      # Profit-craft Monte Carlo batch funnel runner & sensitivity sweeps
   prices.py   # Zero-dependency poe.ninja PoE 2 exchange fetcher
-  cli.py      # Unified CLI (run, compare, trace, odds, solve, sensitivity, value, fetch-prices)
+  cli.py      # Unified CLI (run, compare, trace, odds, solve, markov, stops, sensitivity, value, fetch-prices, fetch-coe2, ingest-slot)
 data/         # 0.5.5 ring mod pool, day-3 & mid-league prices, dual floor/patient value tables
 recipes/      # Profit-craft funnel recipes (Keyson Day 3-5 attack rings, MF Gold Rings)
 targets/      # Single-craft MDP target specs
-tests/        # Unit, exact-vs-MC invariant, MDP-vs-rollout, and CLI smoke tests
+chains/       # Explicit absorbing Markov chain (Q, R) state-machine recipes
+tests/        # Unit, exact-vs-MC invariant, MDP-vs-rollout, Markov, CoE2, and CLI smoke tests
 ```
 
 ## Running Tests

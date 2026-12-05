@@ -17,7 +17,9 @@ import unittest
 from contextlib import redirect_stdout
 
 from poe2_craftsim.cli import main as cli_main
+from poe2_craftsim.coe2 import Coe2Database, parse_coe2_json
 from poe2_craftsim.exact import exact_add_distribution, exact_desecrate_hit_prob, solve_mdp
+from poe2_craftsim.markov import analyze_funnel_stops, evaluate_markov_recipe, invert_matrix
 from poe2_craftsim.model import (
     Item,
     Mod,
@@ -248,6 +250,69 @@ class TestCraftSimMechanics(unittest.TestCase):
         self.assertIn("Exact Next-Step Odds", out)
         self.assertIn("Matched rule:", out)
         self.assertIn("Item #1", out)
+
+    def test_markov_absorbing_chain_and_stop_counterfactuals(self):
+        # Closed-form check: retry-until-hit with p=0.25, cost=10 -> expected visits=4, cost=40
+        retry = {
+            "name": "Geometric Retry",
+            "transient_states": ["A"],
+            "absorbing_states": ["WIN"],
+            "start_state": "A",
+            "base_cost": 5,
+            "policy": {
+                "A": {
+                    "action": "Roll",
+                    "cost": 10,
+                    "outcomes": [{"target": "WIN", "p": 0.25}, {"target": "A", "p": 0.75}],
+                }
+            },
+            "value": {"WIN": 100},
+            "stop_value": {"A": 70},
+        }
+        res = evaluate_markov_recipe(retry)
+        self.assertAlmostEqual(res["expected_visits"]["A"], 4.0, places=10)
+        self.assertAlmostEqual(res["expected_cost"], 45.0, places=10)
+        self.assertAlmostEqual(res["expected_value"], 55.0, places=10)
+        # Continuing EV at A is 100 - 40 = 60, whereas stopping yields 70 -> STOP & SELL (+10)
+        cf = res["stop_counterfactuals"][0]
+        self.assertEqual(cf["recommendation"], "STOP & SELL")
+        self.assertAlmostEqual(cf["local_delta"], 10.0, places=10)
+        self.assertAlmostEqual(cf["global_delta"], 10.0, places=10)
+
+        # Shipped chain JSON
+        chain = load_json(os.path.join(ROOT, "chains", "attack_ring_markov.json"))
+        cres = evaluate_markov_recipe(chain)
+        self.assertAlmostEqual(sum(cres["absorption_probabilities"].values()), 1.0, places=10)
+        self.assertEqual(len(cres["stop_counterfactuals"]), 2)
+
+        # Matrix inverse sanity check
+        inv = invert_matrix([[4.0, 7.0], [2.0, 6.0]])
+        self.assertAlmostEqual(inv[0][0], 0.6, places=10)
+        self.assertAlmostEqual(inv[0][1], -0.7, places=10)
+
+    def test_funnel_stops_analysis(self):
+        res = analyze_funnel_stops(
+            os.path.join(ROOT, "recipes", "keyson_day3_prefix_first.json"),
+            ROOT, n=1500, seed=42,
+        )
+        self.assertEqual(len(res["gates"]), 2)
+        self.assertEqual(res["gates"][0]["gate"], "gate1_prefix")
+        self.assertEqual(res["gates"][1]["gate"], "gate2_suffix")
+
+    def test_coe2_wrapper_and_slot_ingest(self):
+        synthetic = 'poecd={"bases":{"seq":[{"id_base":"2","name_base":"Amulet"}]},"bitems":{"seq":[{"id_bitem":"23","id_base":"2","name_bitem":"Solar Amulet"}]},"modifiers":{"seq":[{"id_modifier":"101","affix":"prefix","modgroup":"IncreasedLife","name_modifier":"+# to maximum Life","mtypes":"|1|"},{"id_modifier":"102","affix":"suffix","modgroup":"AllRes","name_modifier":"+#% to all Elemental Resistances","mtypes":"|2|"}]},"mtypes":{"seq":[{"id_mtype":"1","name_mtype":"Life"},{"id_mtype":"2","name_mtype":"Resistance"}]},"modbases":{"101":["2"],"102":["2"]},"tiers":{"101":{"2":[{"ilvl":"1","weighting":"1000","nvalues":"[[10,19]]"},{"ilvl":"54","weighting":"1000","nvalues":"[[100,119]]"}]},"102":{"2":[{"ilvl":"68","weighting":"500","nvalues":"[[15,16]]"}]}}};'
+        data = parse_coe2_json(synthetic)
+        db = Coe2Database(data)
+        pool_dict = db.export_slot_pool("Solar Amulet", max_ilvl=82)
+        self.assertEqual(len(pool_dict["prefixes"]), 1)
+        self.assertEqual(len(pool_dict["suffixes"]), 1)
+        self.assertEqual(pool_dict["prefixes"][0]["tiers"][-1], [1, 54, 100, 119, 1000])
+        self.assertIn("Solar Amulet", pool_dict["bases"])
+        # Exported pool must plug straight into Pool + Item
+        p = Pool(pool_dict)
+        it = Item("Solar Amulet", 82, p)
+        it.rarity = "rare"
+        self.assertEqual(len(it.candidates("prefix")), 2)
 
 
 if __name__ == "__main__":

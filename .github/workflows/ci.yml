@@ -26,4 +26,6 @@ jobs:
         run: |
           poe2-craftsim run recipes/keyson_day3_attack_nolight.json --n 2000 --batch 20 --seed 1
           poe2-craftsim solve targets/attack_ring_day3.json --rollouts 2000 --seed 1
+          poe2-craftsim markov chains/attack_ring_markov.json
+          poe2-craftsim stops recipes/keyson_day3_prefix_first.json --n 2000 --seed 1
           poe2-craftsim odds --mods "Adds 4 to 55 Lightning Damage to Attacks; +34% to Fire Resistance; 17% increased Rarity of Items found" --target all_res,ltng_res,cold_res --max-tier 2 --side suffix --prices data/prices_day3.json

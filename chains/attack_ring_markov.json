@@ -1,0 +1,46 @@
+{
+ "name": "2-Stage Attack Ring Funnel (Exact Absorbing Markov Chain + Stop Counterfactuals)",
+ "div_ex": 120,
+ "base_cost": 70,
+ "transient_states": ["GATE1_PREFIX", "GATE2_SUFFIX", "STEP3_DESECRATE"],
+ "absorbing_states": ["JACKPOT", "MID_PREFIX", "MID_SUFFIX", "BRICK"],
+ "start_state": "GATE1_PREFIX",
+ "policy": {
+  "GATE1_PREFIX": {
+   "action": "Uul-Netol + Catalysing + Greater Exalt (Prefix)",
+   "cost": 38,
+   "outcomes": [
+    {"target": "GATE2_SUFFIX", "p": 0.28},
+    {"target": "MID_PREFIX", "p": 0.22},
+    {"target": "BRICK", "p": 0.50}
+   ]
+  },
+  "GATE2_SUFFIX": {
+   "action": "Esh + Catalysing + Greater Exalt (Suffix)",
+   "cost": 77,
+   "outcomes": [
+    {"target": "STEP3_DESECRATE", "p": 0.35},
+    {"target": "MID_SUFFIX", "p": 0.25},
+    {"target": "BRICK", "p": 0.40}
+   ]
+  },
+  "STEP3_DESECRATE": {
+   "action": "Preserved Collarbone + Abyssal Echoes",
+   "cost": 115,
+   "outcomes": [
+    {"target": "JACKPOT", "p": 0.42},
+    {"target": "MID_SUFFIX", "p": 0.58}
+   ]
+  }
+ },
+ "value": {
+  "JACKPOT": 2400,
+  "MID_PREFIX": 120,
+  "MID_SUFFIX": 420,
+  "BRICK": 15
+ },
+ "stop_value": {
+  "GATE2_SUFFIX": 260,
+  "STEP3_DESECRATE": 720
+ }
+}

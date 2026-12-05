@@ -1,6 +1,7 @@
 """poe2-craftsim: Exact Path of Exile 2 (0.5.5) single-craft MDP optimizer
 and profit-craft Monte Carlo batch funnel simulator.
 """
+from .coe2 import Coe2Database, fetch_coe2_data, load_coe2_file, parse_coe2_json
 from .exact import (
     TargetMod,
     compare_next_actions,
@@ -8,6 +9,7 @@ from .exact import (
     exact_desecrate_hit_prob,
     solve_mdp,
 )
+from .markov import analyze_funnel_stops, evaluate_markov_recipe, solve_absorbing_chain
 from .model import (
     CURRENCY_MIN_ILVL,
     DEFAULT_LICH_WEIGHT,
@@ -27,12 +29,19 @@ from .ops import Crafter
 from .prices import fetch_ninja_prices
 from .sim import load_prices, run_sensitivity, simulate
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
     "CURRENCY_MIN_ILVL",
     "DEFAULT_LICH_WEIGHT",
+    "Coe2Database",
+    "fetch_coe2_data",
+    "load_coe2_file",
+    "parse_coe2_json",
+    "solve_absorbing_chain",
+    "evaluate_markov_recipe",
+    "analyze_funnel_stops",
     "Item",
     "Mod",
     "Pool",

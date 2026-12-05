@@ -1,6 +1,7 @@
 # Local agent notes & live snapshots
 AGENTS.md
 data/prices_live.json
+data/coe2_data.json
 
 # Python build / cache
 __pycache__/

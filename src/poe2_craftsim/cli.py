@@ -9,7 +9,9 @@ import random
 import sys
 from collections import Counter
 
+from .coe2 import Coe2Database, fetch_coe2_data, load_coe2_file
 from .exact import compare_next_actions, solve_mdp
+from .markov import analyze_funnel_stops, evaluate_markov_recipe
 from .model import Pool, Valuer, load_json, parse_item_text
 from .ops import Crafter
 from .prices import fetch_ninja_prices
@@ -188,6 +190,83 @@ def cmd_fetch_prices(args: argparse.Namespace) -> None:
     print(f"Wrote {len(data) - 2} live prices for {args.league!r} (1 div = {data['Divine Orb']} ex) -> {out_path}")
 
 
+def cmd_fetch_coe2(args: argparse.Namespace) -> None:
+    data = fetch_coe2_data(args.out)
+    n_mods = len(data.get("modifiers", {}).get("seq", []))
+    n_bases = len(data.get("bases", {}).get("seq", []))
+    print(f"Fetched Craft of Exile 2 dataset ({n_mods} modifiers, {n_bases} base classes) -> {args.out}")
+
+
+def cmd_ingest_slot(args: argparse.Namespace) -> None:
+    dirs = [os.getcwd(), PKG_ROOT]
+    coe_path = resolve_path(args.coe2, dirs)
+    if not os.path.exists(coe_path):
+        raise SystemExit(f"CoE2 dataset not found at {coe_path!r}. Run `poe2-craftsim fetch-coe2` first.")
+    db = Coe2Database(load_coe2_file(coe_path))
+    if args.list:
+        for b in db.list_bases(args.slot):
+            print(f"  {b['id_base']:>4}  {b['name']}")
+        return
+    if not args.slot:
+        raise SystemExit("Provide a slot/base name (e.g. 'Solar Amulet', 'Ring', 'Attuned Wand') or --list")
+    pool = db.export_slot_pool(args.slot, max_ilvl=args.ilvl)
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as f:
+        json.dump(pool, f, indent=1)
+    print(
+        f"Ingested {args.slot!r} (ilvl <= {args.ilvl}):"
+        f" {len(pool['prefixes'])} prefix families, {len(pool['suffixes'])} suffix families,"
+        f" {len(pool['bases'])} bases -> {args.out}"
+    )
+
+
+def cmd_markov(args: argparse.Namespace) -> None:
+    dirs = [os.getcwd(), PKG_ROOT]
+    recipe = load_json(resolve_path(args.chain, dirs))
+    res = evaluate_markov_recipe(recipe)
+    div = float(recipe.get("div_ex", args.div_ex))
+    print(f"== Exact Absorbing Markov Chain: {res['name']}  (1 div = {div:.0f} ex)")
+    print(f"  Expected cost:   {fmt(res['expected_cost'], div)}")
+    print(f"  Expected reward: {fmt(res['expected_reward'], div)}")
+    print(f"  Expected EV:     {fmt(res['expected_value'], div)}")
+    print("  Absorption probabilities:")
+    for st, p in res["absorption_probabilities"].items():
+        print(f"    {st:<24} {p:7.2%}")
+    print("  Expected visits per transient state:")
+    for st, v in res["expected_visits"].items():
+        print(f"    {st:<24} {v:7.2f} visits   (continue EV {fmt(res['state_continue_ev'][st], div)})")
+    if res["stop_counterfactuals"]:
+        print("  Stop-and-sell counterfactuals:")
+        print(f"    {'state':<18} {'continue EV':>12} {'stop sell':>12} {'local delta':>12} {'global delta':>13}  verdict")
+        for c in res["stop_counterfactuals"]:
+            print(
+                f"    {c['state']:<18} {fmt(c['continue_ev'], div):>12} {fmt(c['stop_sell_value'], div):>12}"
+                f" {fmt(c['local_delta'], div):>12} {fmt(c['global_delta'], div):>13}  {c['recommendation']}"
+            )
+
+
+def cmd_stops(args: argparse.Namespace) -> None:
+    res = analyze_funnel_stops(
+        args.recipe, PKG_ROOT, n=args.n, seed=args.seed, prices_override_path=args.prices,
+    )
+    div = res["div_ex"]
+    print(f"== Funnel Gate Stop-Point Counterfactuals: {res['name']}  (n={res['n']}, 1 div = {div:.0f} ex)")
+    if not res["gates"]:
+        print("  (No named `gate` steps in this recipe.)")
+        return
+    print(
+        f"  {'gate':<18} {'pass%':>6} {'rem cost':>9}"
+        f" | {'stop(fl)':>9} {'cont(fl)':>9} {'verdict(fl)':<11}"
+        f" | {'stop(pat)':>9} {'cont(pat)':>9} {'verdict(pat)':<11}"
+    )
+    for g in res["gates"]:
+        print(
+            f"  {g['gate']:<18} {g['pass_rate']:>5.1%} {fmt(g['avg_rem_cost'], div):>9}"
+            f" | {fmt(g['stop_floor'], div):>9} {fmt(g['continue_floor'], div):>9} {g['verdict_floor']:<11}"
+            f" | {fmt(g['stop_patient'], div):>9} {fmt(g['continue_patient'], div):>9} {g['verdict_patient']:<11}"
+        )
+
+
 def main(argv: list[str] | None = None) -> None:
     _ensure_utf8()
     ap = argparse.ArgumentParser(
@@ -268,6 +347,30 @@ def main(argv: list[str] | None = None) -> None:
     a.add_argument("--league", default="Forbidden Rites", help="Active PoE 2 league name on poe.ninja")
     a.add_argument("--out", default="data/prices_live.json", help="Output JSON path")
     a.set_defaults(fn=cmd_fetch_prices)
+
+    a = sub.add_parser("fetch-coe2", help="Download Craft of Exile 2 upstream poec_data.json")
+    a.add_argument("--out", default="data/coe2_data.json", help="Output JSON path")
+    a.set_defaults(fn=cmd_fetch_coe2)
+
+    a = sub.add_parser("ingest-slot", help="Slice any PoE 2 item slot from CoE2 data into a *_pool.json")
+    a.add_argument("slot", nargs="?", help="Base class or item name (e.g. 'Solar Amulet', 'Attuned Wand', 'Ring')")
+    a.add_argument("--coe2", default="data/coe2_data.json", help="Path to fetched CoE2 poec_data.json")
+    a.add_argument("--ilvl", type=int, default=82)
+    a.add_argument("--out", default="data/slot_pool.json")
+    a.add_argument("--list", action="store_true", help="List available PoE 2 base classes")
+    a.set_defaults(fn=cmd_ingest_slot)
+
+    a = sub.add_parser("markov", help="Solve an explicit absorbing Markov chain recipe analytically + stop counterfactuals")
+    a.add_argument("chain", help="Markov chain JSON file (e.g. chains/attack_ring_markov.json)")
+    a.add_argument("--div-ex", type=float, default=120.0)
+    a.set_defaults(fn=cmd_markov)
+
+    a = sub.add_parser("stops", help="Analyze stop-and-sell counterfactuals at every gate of a profit-craft funnel")
+    a.add_argument("recipe")
+    a.add_argument("--n", type=int, default=15000)
+    a.add_argument("--seed", type=int, default=42)
+    a.add_argument("--prices", help="Override prices JSON")
+    a.set_defaults(fn=cmd_stops)
 
     args = ap.parse_args(argv)
     args.fn(args)
