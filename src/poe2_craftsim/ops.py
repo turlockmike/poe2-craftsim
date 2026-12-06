@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import random
+import warnings
 from typing import Any
 
 from .model import (
@@ -58,6 +59,15 @@ class Crafter:
         self.ancient_min = int(recipe.get("ancient_min_ilvl", CURRENCY_MIN_ILVL["ancient_bone"]))
         self.lich_weight = float(recipe.get("lich_weight", DEFAULT_LICH_WEIGHT))
         self.family_exemption = bool(recipe.get("family_exemption", True))
+        self.side_split = bool(recipe.get("side_split", False))
+
+    def _warn_legacy_homogenise(self, op_name: str) -> None:
+        warnings.warn(
+            f"{op_name}(homogenise=True): Omen of Homogenising Exaltation/Coronation was "
+            "removed from PoE 2 drop pools in Patch 0.4; modeling legacy behavior only.",
+            UserWarning,
+            stacklevel=3,
+        )
 
     def _r(self) -> Any:
         return self.rng if self.rng is not None else random
@@ -126,7 +136,52 @@ class Crafter:
         }.get(grade, "Orb of Transmutation")
         self.pay(it, name, default=1)
         it.rarity = "magic"
-        it.roll(min_ilvl=self._grade_min_ilvl(grade), family_exemption=self.family_exemption, rng=self.rng)
+        it.roll(
+            min_ilvl=self._grade_min_ilvl(grade),
+            family_exemption=self.family_exemption,
+            rng=self.rng,
+            side_split=bool(st.get("side_split", self.side_split)),
+        )
+        return True
+
+    def op_alchemy(self, it: Item, st: dict[str, Any]) -> bool:
+        """Patch 0.5 Orb of Alchemy: upgrades Normal or wipes Magic -> 4-mod Rare.
+
+        Supports optional `side` ("prefix" = Omen of Sinistral Alchemy max prefixes,
+        "suffix" = Omen of Dextral Alchemy max suffixes).
+        """
+        if it.rarity not in ("normal", "magic"):
+            return False
+        side = st.get("side")
+        self.pay(it, "Orb of Alchemy", default=1.0)
+        if side == "prefix":
+            self.pay(it, "Omen of Sinistral Alchemy", default=5.0)
+        elif side == "suffix":
+            self.pay(it, "Omen of Dextral Alchemy", default=5.0)
+
+        # Patch 0.5 Magic -> Rare wipes existing non-fractured mods before reforging
+        if it.rarity == "magic":
+            it.mods = [m for m in it.mods if m.fractured]
+        it.rarity = "rare"
+
+        mp, ms = it.max_affixes("rare")
+        target_total = min(int(st.get("mods", 4)), mp + ms)
+        side_split = bool(st.get("side_split", self.side_split))
+
+        if side in ("prefix", "suffix"):
+            max_s_slots = mp if side == "prefix" else ms
+            while len(it.side(side)) < max_s_slots and it.nmods() < target_total:
+                if it.roll(side=side, family_exemption=self.family_exemption, rng=self.rng) is None:
+                    break
+
+        while it.nmods() < target_total:
+            m = it.roll(
+                family_exemption=self.family_exemption,
+                rng=self.rng,
+                side_split=side_split,
+            )
+            if m is None:
+                break
         return True
 
     def op_augment(self, it: Item, st: dict[str, Any]) -> bool:
@@ -138,7 +193,12 @@ class Crafter:
             "perfect": "Perfect Orb of Augmentation",
         }.get(grade, "Orb of Augmentation")
         self.pay(it, name, default=1)
-        it.roll(min_ilvl=self._grade_min_ilvl(grade), family_exemption=self.family_exemption, rng=self.rng)
+        it.roll(
+            min_ilvl=self._grade_min_ilvl(grade),
+            family_exemption=self.family_exemption,
+            rng=self.rng,
+            side_split=bool(st.get("side_split", self.side_split)),
+        )
         return True
 
     def op_regal(self, it: Item, st: dict[str, Any]) -> bool:
@@ -146,6 +206,9 @@ class Crafter:
             return False
         grade = st.get("grade")
         side = st.get("side")
+        homog = bool(st.get("homogenise", False))
+        if homog:
+            self._warn_legacy_homogenise("op_regal")
         name = {
             "greater": "Greater Regal Orb",
             "perfect": "Perfect Regal Orb",
@@ -158,9 +221,10 @@ class Crafter:
         it.roll(
             side=side,
             min_ilvl=self._grade_min_ilvl(grade),
-            homogenise=bool(st.get("homogenise", False)),
+            homogenise=homog,
             family_exemption=self.family_exemption,
             rng=self.rng,
+            side_split=bool(st.get("side_split", self.side_split)),
         )
         return True
 
@@ -219,6 +283,9 @@ class Crafter:
                 bias = catalyst_factor(it.quality)
 
         homog = bool(st.get("homogenise", False))
+        if homog:
+            self._warn_legacy_homogenise("op_exalt")
+        side_split = bool(st.get("side_split", self.side_split))
         added_any = False
         for _ in range(count):
             m = it.roll(
@@ -229,6 +296,7 @@ class Crafter:
                 homogenise=homog,
                 family_exemption=self.family_exemption,
                 rng=self.rng,
+                side_split=side_split,
             )
             if m is not None:
                 added_any = True

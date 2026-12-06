@@ -58,6 +58,12 @@ Computes exact optimal expected cost `V*`, compares against trade `buy_price`, p
 poe2-craftsim odds \
   --mods "Adds 4 to 55 Lightning Damage to Attacks; +34% to Fire Resistance; 17% increased Rarity of Items found" \
   --target all_res,ltng_res,cold_res --max-tier 2 --side suffix --prices data/prices_day3.json
+
+# Mod-blocking delta, 63%/80%/90% confidence tries, 50/50 side-split, and Omen of Greater Exaltation
+poe2-craftsim odds --target all_res --max-tier 1 --side suffix --block accuracy,light_radius --prices data/prices_day3.json
+
+# Find optimal item level minimizing mod-pool dilution traps on any pool
+poe2-craftsim sweetspot --target all_res --max-tier 1 --side suffix
 ```
 
 ```text
@@ -104,7 +110,7 @@ poe2-craftsim run recipes/keyson_day3_attack_nolight.json --prices data/prices_l
 | **Catalysts & `Omen of Catalysing Exaltation`** | Per-orb quality gain `round(clamp(30 * e^(-ilvl/30) - 0.3, 1, 20))` (20% chance `1→2`); weight boost `1 + 0.2*q` up to 20% (`5.0×`), `+0.12/%` above 20% (`7.4×` at 40%); floor-rounded quality stat scaling; freely combines with `Greater`/`Perfect Exalt` and `Sinistral`/`Dextral Exaltation`. |
 | **Desecration (Well of Souls)** | Exact 3-choice weighted-without-replacement math across distinct families. Plain bones roll combined normal + Lich mods (empirical default `lich_weight=2500`); faction omens (`Sovereign`/Ulaman, `Liege`/Amanamu, `Blackblooded`/Kurgal) roll faction pools. Full `Omen of Abyssal Echoes` rerolls and `Omen of Light` desecrated-only Annul retry loops. |
 | **Essences & Alloys** | Lesser/Normal/Greater upgrade Magic→Rare; Perfect/Corrupted/Alloy (`Swift Alloy`, `Essence of the Breach`) swap one mod on a Rare item respecting `Sinistral`/`Dextral Crystallisation` and the 1-crafted-mod cap. `Essence of the Breach` raises catalyst cap `20% → 40%` at `req_lvl=0`. |
-| **Chaos, Annul, Whittling, Fracturing** | `Omen of Whittling` pairs with Chaos Orb (removes lowest-ilvl mod + rolls replacement, preserving 40% Breach quality). `Fracturing Orb` enforces ≥4 explicit mods and models the 1-in-3 unrevealed-desecrated-slot interaction. |
+| **Alchemy, Chaos, Annul, Whittling, Fracturing** | Patch 0.5 `Orb of Alchemy` upgrades Normal or wipes Magic → 4-mod Rare (`Sinistral`/`Dextral Alchemy` supported). `Omen of Whittling` pairs with Chaos Orb (removes lowest-ilvl mod + rolls replacement, preserving 40% Breach quality). `Fracturing Orb` enforces ≥4 explicit mods and models the 1-in-3 unrevealed-desecrated-slot interaction. Legacy `homogenise=True` (removed in Patch 0.4) emits a deprecation warning. |
 | **Special Ring Bases** | `Gold`, `Prismatic`, `Amethyst`, `Breach` (40% cap), `Dusk` (4P/2S), `Kinetic`, and elemental/attribute rings. |
 
 ---
@@ -120,7 +126,7 @@ src/poe2_craftsim/
   coe2.py     # Craft of Exile 2 upstream multi-slot fetcher & pool ingester
   sim.py      # Profit-craft Monte Carlo batch funnel runner & sensitivity sweeps
   prices.py   # Zero-dependency poe.ninja PoE 2 exchange fetcher
-  cli.py      # Unified CLI (run, compare, trace, odds, solve, markov, stops, sensitivity, value, fetch-prices, fetch-coe2, ingest-slot)
+  cli.py      # Unified CLI (run, compare, trace, odds, sweetspot, solve, markov, stops, sensitivity, value, fetch-prices, fetch-coe2, ingest-slot)
 data/         # 0.5.5 ring mod pool, day-3 & mid-league prices, dual floor/patient value tables
 recipes/      # Profit-craft funnel recipes (Keyson Day 3-5 attack rings, MF Gold Rings)
 targets/      # Single-craft MDP target specs

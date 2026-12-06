@@ -287,6 +287,7 @@ class Item:
         bias_tag: str | None = None,
         bias_factor: float = 1.0,
         family_exemption: bool = True,
+        blocked_families: set[str] | None = None,
     ) -> list[tuple[dict[str, Any], list[Any], float]]:
         """Return list of `(family_dict, tier_tuple, effective_weight)` rollable on `side`.
 
@@ -296,6 +297,8 @@ class Item:
         """
         out: list[tuple[dict[str, Any], list[Any], float]] = []
         have = self.families()
+        if blocked_families:
+            have = have | set(blocked_families)
         have_tags = self.mod_tags() if homogenise else None
         for fam in self.pool[side + "es"]:
             if fam["family"] in have:
@@ -330,7 +333,15 @@ class Item:
         bias_factor: float = 1.0,
         homogenise: bool = False,
         family_exemption: bool = True,
+        blocked_families: set[str] | None = None,
+        side_split: bool = False,
     ) -> list[tuple[str, dict[str, Any], list[Any], float]]:
+        """Return candidate `(side, family_dict, tier_tuple, effective_weight)` rows.
+
+        When `side_split=True` and both prefix and suffix have open slots and positive
+        eligible weight, weights are rescaled so prefix and suffix each carry exactly
+        50% of the total selection probability (while preserving total pool weight).
+        """
         sides = [side] if side else [s for s in ("prefix", "suffix") if self.open_side(s)]
         cands: list[tuple[str, dict[str, Any], list[Any], float]] = []
         for s in sides:
@@ -342,8 +353,20 @@ class Item:
                     bias_tag=bias_tag,
                     bias_factor=bias_factor,
                     family_exemption=family_exemption,
+                    blocked_families=blocked_families,
                 ):
                     cands.append((s, fam, t, w))
+        if side_split and side is None and len(sides) == 2:
+            wp = sum(w for s, _, _, w in cands if s == "prefix")
+            ws = sum(w for s, _, _, w in cands if s == "suffix")
+            if wp > 0 and ws > 0:
+                tot = wp + ws
+                scale_p = 0.5 * tot / wp
+                scale_s = 0.5 * tot / ws
+                cands = [
+                    (s, fam, t, w * (scale_p if s == "prefix" else scale_s))
+                    for s, fam, t, w in cands
+                ]
         return cands
 
     def roll(
@@ -355,6 +378,8 @@ class Item:
         homogenise: bool = False,
         family_exemption: bool = True,
         rng: random.Random | None = None,
+        blocked_families: set[str] | None = None,
+        side_split: bool = False,
     ) -> Mod | None:
         cands = self.roll_candidates(
             side=side,
@@ -363,6 +388,8 @@ class Item:
             bias_factor=bias,
             homogenise=homogenise,
             family_exemption=family_exemption,
+            blocked_families=blocked_families,
+            side_split=side_split,
         )
         if not cands:
             return None
@@ -386,6 +413,7 @@ class Item:
         lich_weight: float = DEFAULT_LICH_WEIGHT,
         min_ilvl: int = 0,
         family_exemption: bool = True,
+        blocked_families: set[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Build candidate reveal entries for Well of Souls on `side`.
 
@@ -398,6 +426,8 @@ class Item:
           Pass `include_normal=False` to restrict strictly to Lich mods.
         """
         have = self.families()
+        if blocked_families:
+            have = have | set(blocked_families)
         entries: list[dict[str, Any]] = []
         if include_normal is None:
             include_normal = poolname is None
@@ -428,7 +458,10 @@ class Item:
 
         if include_normal:
             for fam_dict, t, w in self.candidates(
-                side, min_ilvl=min_ilvl, family_exemption=family_exemption
+                side,
+                min_ilvl=min_ilvl,
+                family_exemption=family_exemption,
+                blocked_families=blocked_families,
             ):
                 tier, ilvl, lo, hi, _ = t
                 entries.append({

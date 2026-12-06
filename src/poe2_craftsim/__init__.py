@@ -5,8 +5,12 @@ from .coe2 import Coe2Database, fetch_coe2_data, load_coe2_file, parse_coe2_json
 from .exact import (
     TargetMod,
     compare_next_actions,
+    compute_block_summary,
+    confidence_tries,
     exact_add_distribution,
     exact_desecrate_hit_prob,
+    exact_double_exalt_hit_prob,
+    find_ilvl_sweetspot,
     solve_mdp,
 )
 from .markov import analyze_funnel_stops, evaluate_markov_recipe, solve_absorbing_chain
@@ -55,9 +59,13 @@ __all__ = [
     "evaluate_expr",
     "load_json",
     "parse_item_text",
+    "confidence_tries",
     "exact_add_distribution",
     "exact_desecrate_hit_prob",
+    "exact_double_exalt_hit_prob",
+    "compute_block_summary",
     "compare_next_actions",
+    "find_ilvl_sweetspot",
     "solve_mdp",
     "fetch_ninja_prices",
     "load_prices",

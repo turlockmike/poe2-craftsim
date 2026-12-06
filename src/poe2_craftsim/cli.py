@@ -10,7 +10,13 @@ import sys
 from collections import Counter
 
 from .coe2 import Coe2Database, fetch_coe2_data, load_coe2_file
-from .exact import compare_next_actions, solve_mdp
+from .exact import (
+    compare_next_actions,
+    compute_block_summary,
+    confidence_tries,
+    find_ilvl_sweetspot,
+    solve_mdp,
+)
 from .markov import analyze_funnel_stops, evaluate_markov_recipe
 from .model import Pool, Valuer, load_json, parse_item_text
 from .ops import Crafter
@@ -107,17 +113,115 @@ def cmd_odds(args: argparse.Namespace) -> None:
     it = parse_item_text(raw_text, pool, default_base=args.base, default_ilvl=args.ilvl)
     if args.rarity:
         it.rarity = args.rarity
+    elif not raw_text.strip() and it.rarity == "normal":
+        it.rarity = "rare"
     targets = [t.strip() for t in args.target.split(",") if t.strip()]
-    rows = compare_next_actions(it, targets, args.max_tier, prices, side=args.side)
-    print(f"== Exact Next-Step Odds ({it.base} i{it.ilvl}, {it.rarity}, {len(it.side('prefix'))}P/{len(it.side('suffix'))}S)")
+    blocked = [b.strip() for b in (args.block or "").split(",") if b.strip()]
+    rows = compare_next_actions(
+        it, targets, args.max_tier, prices,
+        side=args.side,
+        blocked_families=blocked or None,
+        side_split=args.side_split,
+    )
+    split_lbl = ", 50/50 side-split" if args.side_split else ""
+    print(f"== Exact Next-Step Odds ({it.base} i{it.ilvl}, {it.rarity}, {len(it.side('prefix'))}P/{len(it.side('suffix'))}S{split_lbl})")
     print(it)
-    print(f"  Target families: {', '.join(targets)} (tier <= {args.max_tier if args.max_tier > 0 else 'any'})\n")
-    print(f"{'action':<58} {'P(hit)':>8} {'1/P':>7} {'step cost':>10} {'EV to hit':>11}")
+    print(f"  Target families: {', '.join(targets)} (tier <= {args.max_tier if args.max_tier > 0 else 'any'})")
+    if blocked:
+        bs = compute_block_summary(
+            it, targets, args.max_tier, blocked, side=args.side, side_split=args.side_split
+        )
+        print(
+            f"  Mod block ({', '.join(bs['blocked_families'])}):"
+            f" removed {bs['weight_removed']:.0f} weight"
+            f" ({bs['unblocked_weight']:.0f} -> {bs['blocked_weight']:.0f}),"
+            f" base Exalt {bs['unblocked_prob']:.2%} -> {bs['blocked_prob']:.2%}"
+            f" ({bs['gain_pct']:+.1f}% gain)"
+        )
+    print()
+    hdr = (
+        f"{'action':<54} {'P(hit)':>7} {'1/P':>6} {'63/80/90%':>11}"
+        f" {'step':>9} {'EV hit':>9} {'90% cost':>9}"
+    )
+    if blocked:
+        hdr += f" {'blk%':>7}"
+    print(hdr)
     for r in rows[:args.top]:
         p = r["prob"]
-        print(
-            f"{r['action'][:58]:<58} {p:>7.2%} {1/p:>7.1f} {fmt(r['cost_ex'], div):>10} {fmt(r['ev_cost_to_hit_ex'], div):>11}"
+        ci_str = f"{r['tries_63']}/{r['tries_80']}/{r['tries_90']}"
+        line = (
+            f"{r['action'][:54]:<54} {p:>6.2%} {1/p:>6.1f} {ci_str:>11}"
+            f" {fmt(r['cost_ex'], div):>9} {fmt(r['ev_cost_to_hit_ex'], div):>9}"
+            f" {fmt(r['cost_90_ex'], div):>9}"
         )
+        if blocked:
+            line += f" {r.get('gain_pct', 0.0):>+6.1f}%"
+        print(line)
+
+
+def cmd_sweetspot(args: argparse.Namespace) -> None:
+    dirs = [os.getcwd(), PKG_ROOT]
+    pool = Pool(load_json(resolve_path(args.pool, dirs)))
+    targets = [t.strip() for t in args.target.split(",") if t.strip()]
+    blocked = [b.strip() for b in (args.block or "").split(",") if b.strip()]
+    res = find_ilvl_sweetspot(
+        pool,
+        targets,
+        base=args.base,
+        max_tier=args.max_tier,
+        side=args.side,
+        grade=args.grade,
+        min_ilvl=args.min_ilvl,
+        max_ilvl=args.max_ilvl,
+        side_split=args.side_split,
+        blocked_families=blocked or None,
+    )
+    ci = confidence_tries(res["optimal_hit_prob"])
+    side_lbl = res["side"] or "both"
+    print(
+        f"== Optimal ilvl Sweetspot ({res['base']}, side={side_lbl}, grade={res['grade']})"
+    )
+    print(
+        f"  Target families: {', '.join(res['targets'])}"
+        f" (tier <= {res['max_tier'] if res['max_tier'] > 0 else 'any'},"
+        f" unlocks at ilvl {res['unlock_ilvl']})"
+    )
+    print(
+        f"  Optimal ilvl:    {res['optimal_ilvl']}"
+        f"   P(hit) {res['optimal_hit_prob']:.2%}"
+        f"   1/P {res['optimal_expected_tries']:.1f}"
+        f"   63/80/90% tries: {ci['tries_63']}/{ci['tries_80']}/{ci['tries_90']}"
+        f"   (weight {res['optimal_target_weight']:.0f}/{res['optimal_total_weight']:.0f})"
+    )
+    g82 = f"{res['gain_vs_ilvl82_pct']:+.1f}%" if res["gain_vs_ilvl82_pct"] is not None else "n/a"
+    g84 = f"{res['gain_vs_ilvl84_pct']:+.1f}%" if res["gain_vs_ilvl84_pct"] is not None else "n/a"
+    print(
+        f"  Benchmarks:      ilvl 82 = {res['ilvl82_hit_prob']:.2%} ({g82} gain)"
+        f"  |  ilvl 84 = {res['ilvl84_hit_prob']:.2%} ({g84} gain)"
+    )
+    traps = res["dilution_traps"]
+    if traps:
+        print(f"\n  Dilution traps avoided above ilvl {res['optimal_ilvl']} (top {min(args.top, len(traps))}):")
+        print(f"    {'family':<20} {'side':<7} {'unlock':>6} {'avoided wt':>11} {'tiers':>5}  text")
+        for tr in traps[:args.top]:
+            print(
+                f"    {tr['family'][:20]:<20} {tr['side']:<7} {tr['unlock_ilvl']:>6}"
+                f" {tr['avoided_weight']:>11.0f} {tr['tiers_avoided']:>5}  {tr['text']}"
+            )
+    else:
+        print(f"\n  No dilution traps above ilvl {res['optimal_ilvl']} (up to ilvl {res['max_ilvl']}).")
+    if res["breakpoints"]:
+        print("\n  ilvl breakpoints:")
+        print(f"    {'ilvl':>4} {'P(hit)':>8} {'1/P':>7} {'target/total wt':>16}  new dilution")
+        for bp in res["breakpoints"]:
+            wt_s = f"{bp['target_weight']:.0f}/{bp['total_weight']:.0f}"
+            dil_s = (
+                f"+{bp['newly_unlocked_dilution_weight']:.0f} ({', '.join(bp['newly_unlocked_families'][:4])})"
+                if bp["newly_unlocked_dilution_weight"] > 0
+                else "-"
+            )
+            tries_s = f"{bp['expected_tries']:.1f}" if bp["expected_tries"] is not None else "-"
+            print(f"    {bp['ilvl']:>4} {bp['hit_prob']:>7.2%} {tries_s:>7} {wt_s:>16}  {dil_s}")
 
 
 def cmd_solve(args: argparse.Namespace) -> None:
@@ -311,10 +415,26 @@ def main(argv: list[str] | None = None) -> None:
     a.add_argument("--target", required=True, help="Comma-separated target families (e.g. all_res,ltng_res,cold_res)")
     a.add_argument("--max-tier", type=int, default=2)
     a.add_argument("--side", choices=("prefix", "suffix"))
+    a.add_argument("--block", help="Comma-separated mod families to block (shows weight removed & gain %)")
+    a.add_argument("--side-split", action="store_true", help="Use 50/50 prefix-vs-suffix roll weighting when both sides are open")
     a.add_argument("--pool", default="data/ring_pool.json")
     a.add_argument("--prices", help="Override prices JSON")
     a.add_argument("--top", type=int, default=15)
     a.set_defaults(fn=cmd_odds)
+
+    a = sub.add_parser("sweetspot", help="Find optimal item level minimizing mod-pool dilution traps")
+    a.add_argument("--target", required=True, help="Comma-separated target families (e.g. all_res or fire_res,cold_res,ltng_res)")
+    a.add_argument("--max-tier", type=int, default=1)
+    a.add_argument("--side", choices=("prefix", "suffix"))
+    a.add_argument("--grade", choices=("normal", "greater", "perfect"), default="normal")
+    a.add_argument("--base", default=None, help="Base item name (defaults to first base in pool)")
+    a.add_argument("--min-ilvl", type=int, default=1)
+    a.add_argument("--max-ilvl", type=int, default=84)
+    a.add_argument("--block", help="Comma-separated mod families assumed blocked")
+    a.add_argument("--side-split", action="store_true", help="Use 50/50 prefix-vs-suffix weighting when evaluating both sides")
+    a.add_argument("--pool", default="data/ring_pool.json")
+    a.add_argument("--top", type=int, default=10, help="Max dilution traps to display")
+    a.set_defaults(fn=cmd_sweetspot)
 
     a = sub.add_parser("solve", help="Single-craft exact MDP optimal-policy solver + cost percentiles")
     a.add_argument("spec", help="Single-craft target JSON spec (e.g. targets/attack_ring_day3.json)")

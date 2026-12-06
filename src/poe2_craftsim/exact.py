@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import random
+import warnings
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,6 +49,43 @@ class TargetMod:
         return tier <= self.max_tier
 
 
+def confidence_tries(
+    prob: float,
+    step_cost: float | None = None,
+    levels: tuple[float, ...] = (0.63, 0.80, 0.90),
+) -> dict[str, Any]:
+    """Closed-form geometric confidence-interval tries & costs for single-step hit rate `prob`.
+
+    For confidence level `c` in `(0, 1)`, the minimum attempts `n` satisfying
+    `1 - (1 - p)^n >= c` is `ceil(ln(1 - c) / ln(1 - p))`.
+    """
+    p = float(prob)
+    if p <= 0.0:
+        out: dict[str, Any] = {"tries_mean": None}
+        for c in levels:
+            pct = int(round(c * 100))
+            out[f"tries_{pct}"] = None
+            out[f"cost_{pct}_ex"] = None
+        return out
+
+    if p >= 1.0:
+        out = {"tries_mean": 1.0}
+        for c in levels:
+            pct = int(round(c * 100))
+            out[f"tries_{pct}"] = 1
+            out[f"cost_{pct}_ex"] = float(step_cost) if step_cost is not None else None
+        return out
+
+    log_miss = math.log1p(-p)
+    out = {"tries_mean": 1.0 / p}
+    for c in levels:
+        pct = int(round(c * 100))
+        n = max(1, int(math.ceil(math.log(1.0 - c) / log_miss - 1e-12)))
+        out[f"tries_{pct}"] = n
+        out[f"cost_{pct}_ex"] = (n * float(step_cost)) if step_cost is not None else None
+    return out
+
+
 def exact_add_distribution(
     item: Item,
     side: str | None = None,
@@ -56,10 +94,20 @@ def exact_add_distribution(
     quality: float = 0.0,
     homogenise: bool = False,
     family_exemption: bool = True,
+    blocked_families: set[str] | list[str] | None = None,
+    side_split: bool = False,
 ) -> list[dict[str, Any]]:
     """Exact probability distribution over every rollable `(side, family, tier)`."""
+    if homogenise:
+        warnings.warn(
+            "exact_add_distribution(homogenise=True): Omen of Homogenising Exaltation/Coronation "
+            "was removed from PoE 2 drop pools in Patch 0.4; modeling legacy behavior only.",
+            UserWarning,
+            stacklevel=2,
+        )
     min_ilvl = CURRENCY_MIN_ILVL.get(grade, 0)
     bias = catalyst_factor(quality) if (bias_tag and quality > 0) else 1.0
+    blocked = set(blocked_families) if blocked_families else None
     cands = item.roll_candidates(
         side=side,
         min_ilvl=min_ilvl,
@@ -67,6 +115,8 @@ def exact_add_distribution(
         bias_factor=bias,
         homogenise=homogenise,
         family_exemption=family_exemption,
+        blocked_families=blocked,
+        side_split=side_split,
     )
     tot = sum(w for _, _, _, w in cands)
     if tot <= 0:
@@ -86,6 +136,114 @@ def exact_add_distribution(
             "prob": w / tot,
         })
     return out
+
+
+def exact_double_exalt_hit_prob(
+    item: Item,
+    is_hit_fn: Any,
+    side: str | None = None,
+    grade: str = "normal",
+    bias_tag: str | None = None,
+    quality: float = 0.0,
+    family_exemption: bool = True,
+    blocked_families: set[str] | list[str] | None = None,
+    side_split: bool = False,
+) -> float:
+    """Exact probability of hitting >= 1 target in 2 sequential draws without replacement
+    (`Omen of Greater Exaltation`).
+
+    Accounts for family mutual exclusion after draw 1, prefix/suffix slot saturation
+    (filling the last open prefix forces draw 2 onto suffixes and vice versa), optional
+    50/50 `side_split`, Catalyst weighting, and Minimum Modifier Level rules.
+    """
+    open_p = item.open_slots("prefix") if side in (None, "prefix") else 0
+    open_s = item.open_slots("suffix") if side in (None, "suffix") else 0
+    if open_p + open_s <= 0:
+        return 0.0
+
+    min_ilvl = CURRENCY_MIN_ILVL.get(grade, 0)
+    bias = catalyst_factor(quality) if (bias_tag and quality > 0) else 1.0
+    blocked = set(blocked_families) if blocked_families else None
+
+    fam_total: dict[str, dict[str, float]] = {"prefix": {}, "suffix": {}}
+    fam_hit: dict[str, dict[str, float]] = {"prefix": {}, "suffix": {}}
+
+    for s, open_cnt in (("prefix", open_p), ("suffix", open_s)):
+        if open_cnt <= 0:
+            continue
+        for fam, t, w in item.candidates(
+            s,
+            min_ilvl=min_ilvl,
+            bias_tag=bias_tag,
+            bias_factor=bias,
+            family_exemption=family_exemption,
+            blocked_families=blocked,
+        ):
+            if w <= 0:
+                continue
+            fn = fam["family"]
+            fam_total[s][fn] = fam_total[s].get(fn, 0.0) + w
+            entry = {
+                "side": s,
+                "family": fn,
+                "tier": t[0],
+                "ilvl": t[1],
+                "lo": t[2],
+                "hi": t[3],
+                "text": fam["text"],
+                "tags": list(fam.get("tags", [])),
+                "weight": w,
+            }
+            if is_hit_fn(entry):
+                fam_hit[s][fn] = fam_hit[s].get(fn, 0.0) + w
+
+    wp = sum(fam_total["prefix"].values())
+    ws = sum(fam_total["suffix"].values())
+    hp = sum(fam_hit["prefix"].values())
+    hs = sum(fam_hit["suffix"].values())
+    if wp + ws <= 0:
+        return 0.0
+
+    use_split_1 = side_split and side is None and open_p > 0 and open_s > 0 and wp > 0 and ws > 0
+    if use_split_1:
+        p_hit1 = 0.5 * (hp / wp) + 0.5 * (hs / ws)
+    else:
+        p_hit1 = (hp + hs) / (wp + ws)
+
+    if open_p + open_s == 1:
+        return max(0.0, min(1.0, p_hit1))
+
+    p_hit2_total = 0.0
+    for s in ("prefix", "suffix"):
+        side_w = wp if s == "prefix" else ws
+        if side_w <= 0:
+            continue
+        for fn, f_tot in fam_total[s].items():
+            f_miss = f_tot - fam_hit[s].get(fn, 0.0)
+            if f_miss <= 0:
+                continue
+            if use_split_1:
+                p_miss1 = 0.5 * (f_miss / side_w)
+            else:
+                p_miss1 = f_miss / (wp + ws)
+
+            rem_open_p = open_p - (1 if s == "prefix" else 0)
+            rem_open_s = open_s - (1 if s == "suffix" else 0)
+            rem_wp = (wp - fam_total["prefix"].get(fn, 0.0)) if rem_open_p > 0 else 0.0
+            rem_ws = (ws - fam_total["suffix"].get(fn, 0.0)) if rem_open_s > 0 else 0.0
+            rem_hp = (hp - fam_hit["prefix"].get(fn, 0.0)) if rem_open_p > 0 else 0.0
+            rem_hs = (hs - fam_hit["suffix"].get(fn, 0.0)) if rem_open_s > 0 else 0.0
+
+            if side_split and side is None and rem_open_p > 0 and rem_open_s > 0 and rem_wp > 0 and rem_ws > 0:
+                p_hit2 = 0.5 * (rem_hp / rem_wp) + 0.5 * (rem_hs / rem_ws)
+            elif rem_wp + rem_ws > 0:
+                p_hit2 = (rem_hp + rem_hs) / (rem_wp + rem_ws)
+            else:
+                p_hit2 = 0.0
+
+            p_hit2_total += p_miss1 * p_hit2
+
+    return max(0.0, min(1.0, p_hit1 + p_hit2_total))
 
 
 def exact_desecrate_hit_prob(
@@ -173,6 +331,50 @@ def _catalyst_fill_cost(item: Item, cat_name: str, prices: dict[str, float], tar
     return uses * float(prices.get(cat_name, 10.0))
 
 
+def compute_block_summary(
+    item: Item,
+    target_families: list[str],
+    max_tier: int,
+    blocked_families: set[str] | list[str],
+    side: str | None = None,
+    grade: str = "normal",
+    side_split: bool = False,
+) -> dict[str, Any]:
+    """Compute exact mod-blocking weight removed and `% gain` in base Exalt hit odds."""
+    tset = set(target_families)
+    bset = {f.strip() for f in blocked_families if f and f.strip()}
+
+    def _is_hit(d: dict[str, Any]) -> bool:
+        if d["family"] not in tset:
+            return False
+        return max_tier <= 0 or d["tier"] <= 0 or d["tier"] <= max_tier
+
+    dist_unblocked = exact_add_distribution(item, side=side, grade=grade, side_split=side_split)
+    dist_blocked = exact_add_distribution(
+        item, side=side, grade=grade, blocked_families=bset, side_split=side_split
+    )
+
+    unblocked_w = sum(d["weight"] for d in dist_unblocked)
+    blocked_w = sum(d["weight"] for d in dist_blocked)
+    weight_removed = max(0.0, unblocked_w - blocked_w)
+    p_unblocked = sum(d["prob"] for d in dist_unblocked if _is_hit(d))
+    p_blocked = sum(d["prob"] for d in dist_blocked if _is_hit(d))
+    gain_pct = ((p_blocked - p_unblocked) / p_unblocked * 100.0) if p_unblocked > 0 else 0.0
+
+    return {
+        "blocked_families": sorted(bset),
+        "grade": grade,
+        "side": side,
+        "side_split": side_split,
+        "unblocked_weight": unblocked_w,
+        "blocked_weight": blocked_w,
+        "weight_removed": weight_removed,
+        "unblocked_prob": p_unblocked,
+        "blocked_prob": p_blocked,
+        "gain_pct": gain_pct,
+    }
+
+
 def compare_next_actions(
     item: Item,
     target_families: list[str],
@@ -180,23 +382,61 @@ def compare_next_actions(
     prices: dict[str, float],
     side: str | None = None,
     lich_weight: float = DEFAULT_LICH_WEIGHT,
+    blocked_families: set[str] | list[str] | None = None,
+    side_split: bool = False,
+    include_greater_exalt_omen: bool = True,
 ) -> list[dict[str, Any]]:
-    """Exact comparison of every candidate next orb/omen/catalyst on `item`."""
+    """Exact comparison of every candidate next orb/omen/catalyst on `item`.
+
+    Includes closed-form 63% / 80% / 90% confidence-interval tries & costs, optional
+    mod-blocking gain comparison (`blocked_families`), optional 50/50 `side_split`,
+    and exact 2-mod without-replacement `Omen of Greater Exaltation` math.
+    """
     tset = set(target_families)
+    bset = {f.strip() for f in (blocked_families or ()) if f and f.strip()} or None
 
     def _is_hit(d: dict[str, Any]) -> bool:
         if d["family"] not in tset:
             return False
         return max_tier <= 0 or d["tier"] <= 0 or d["tier"] <= max_tier
 
-    results: list[dict[str, Any]] = []
+    def _make_row(
+        action: str,
+        prob: float,
+        cost_ex: float,
+        top_hits: list[dict[str, Any]],
+        unblocked_prob: float | None = None,
+    ) -> dict[str, Any]:
+        ci = confidence_tries(prob, cost_ex)
+        row: dict[str, Any] = {
+            "action": action,
+            "prob": prob,
+            "cost_ex": cost_ex,
+            "ev_cost_to_hit_ex": cost_ex / prob,
+            "top_hits": top_hits,
+            **ci,
+        }
+        if bset is not None and unblocked_prob is not None:
+            row["unblocked_prob"] = unblocked_prob
+            row["gain_pct"] = (
+                ((prob - unblocked_prob) / unblocked_prob * 100.0) if unblocked_prob > 0 else 0.0
+            )
+        return row
 
-    # 1. Exalt variants (normal, greater, perfect) x optional side omen
+    results: list[dict[str, Any]] = []
+    greater_ex_omen_cost = float(prices.get("Omen of Greater Exaltation", 10.0))
+
+    # 1. Exalt variants (normal, greater, perfect) x optional side omen x optional Greater Exaltation omen
     if item.rarity == "rare" and (item.open_side("prefix") or item.open_side("suffix")):
         side_opts = [side] if side else [None]
         if side is None:
             if item.open_side("prefix") and item.open_side("suffix"):
                 side_opts = [None, "prefix", "suffix"]
+
+        target_tags = set()
+        for fam in tset:
+            target_tags.update(item.pool.family_tags(fam))
+        cat_omen_cost = float(prices.get("Omen of Catalysing Exaltation", 16.0))
 
         for grade, orb_name in (
             ("normal", "Exalted Orb"),
@@ -214,40 +454,95 @@ def compare_next_actions(
                     omen_cost = float(prices.get(omen_name, 5.0))
                     label_side = f" + {'Sinistral' if s == 'prefix' else 'Dextral'}"
 
-                dist = exact_add_distribution(item, side=s, grade=grade)
+                dist = exact_add_distribution(
+                    item, side=s, grade=grade, blocked_families=bset, side_split=side_split
+                )
                 p = sum(d["prob"] for d in dist if _is_hit(d))
+                p_unblk = None
+                if bset is not None:
+                    dist_u = exact_add_distribution(item, side=s, grade=grade, side_split=side_split)
+                    p_unblk = sum(d["prob"] for d in dist_u if _is_hit(d))
                 cost = orb_cost + omen_cost
                 if p > 0:
-                    results.append({
-                        "action": f"{orb_name}{label_side}",
-                        "prob": p,
-                        "cost_ex": cost,
-                        "ev_cost_to_hit_ex": cost / p,
-                        "top_hits": sorted([d for d in dist if _is_hit(d)], key=lambda x: -x["prob"])[:4],
-                    })
+                    results.append(_make_row(
+                        f"{orb_name}{label_side}",
+                        p,
+                        cost,
+                        sorted([d for d in dist if _is_hit(d)], key=lambda x: -x["prob"])[:4],
+                        unblocked_prob=p_unblk,
+                    ))
 
-                # Also test Catalysing Exaltation for every catalyst whose tag appears on a target family
-                target_tags = set()
-                for fam in tset:
-                    target_tags.update(item.pool.family_tags(fam))
-                cat_omen_cost = float(prices.get("Omen of Catalysing Exaltation", 16.0))
+                # Omen of Greater Exaltation (2 mods without replacement) when >= 2 slots open
+                avail_slots = (
+                    item.open_slots(s) if s is not None
+                    else item.open_slots("prefix") + item.open_slots("suffix")
+                )
+                if include_greater_exalt_omen and avail_slots >= 2:
+                    p2 = exact_double_exalt_hit_prob(
+                        item, _is_hit, side=s, grade=grade,
+                        blocked_families=bset, side_split=side_split,
+                    )
+                    if p2 > p + 1e-9:
+                        p2_unblk = None
+                        if bset is not None:
+                            p2_unblk = exact_double_exalt_hit_prob(
+                                item, _is_hit, side=s, grade=grade, side_split=side_split
+                            )
+                        results.append(_make_row(
+                            f"{orb_name}{label_side} + Greater Exalt Omen",
+                            p2,
+                            cost + greater_ex_omen_cost,
+                            [],
+                            unblocked_prob=p2_unblk,
+                        ))
+
+                # Catalysing Exaltation for every catalyst whose tag appears on a target family
                 for cat_name, tag in CATALYST_TAG_MAP.items():
                     if tag not in target_tags:
                         continue
                     cat_fill = _catalyst_fill_cost(item, cat_name, prices)
                     dist_c = exact_add_distribution(
-                        item, side=s, grade=grade, bias_tag=tag, quality=float(item.max_quality)
+                        item, side=s, grade=grade, bias_tag=tag, quality=float(item.max_quality),
+                        blocked_families=bset, side_split=side_split,
                     )
                     pc = sum(d["prob"] for d in dist_c if _is_hit(d))
                     cc = orb_cost + omen_cost + cat_omen_cost + cat_fill
                     if pc > p + 1e-6:
-                        results.append({
-                            "action": f"{cat_name} ({item.max_quality}%) + Catalysing + {orb_name}{label_side}",
-                            "prob": pc,
-                            "cost_ex": cc,
-                            "ev_cost_to_hit_ex": cc / pc,
-                            "top_hits": sorted([d for d in dist_c if _is_hit(d)], key=lambda x: -x["prob"])[:4],
-                        })
+                        pc_unblk = None
+                        if bset is not None:
+                            dist_cu = exact_add_distribution(
+                                item, side=s, grade=grade, bias_tag=tag,
+                                quality=float(item.max_quality), side_split=side_split,
+                            )
+                            pc_unblk = sum(d["prob"] for d in dist_cu if _is_hit(d))
+                        results.append(_make_row(
+                            f"{cat_name} ({item.max_quality}%) + Catalysing + {orb_name}{label_side}",
+                            pc,
+                            cc,
+                            sorted([d for d in dist_c if _is_hit(d)], key=lambda x: -x["prob"])[:4],
+                            unblocked_prob=pc_unblk,
+                        ))
+                        if include_greater_exalt_omen and avail_slots >= 2:
+                            pc2 = exact_double_exalt_hit_prob(
+                                item, _is_hit, side=s, grade=grade,
+                                bias_tag=tag, quality=float(item.max_quality),
+                                blocked_families=bset, side_split=side_split,
+                            )
+                            if pc2 > pc + 1e-9:
+                                pc2_unblk = None
+                                if bset is not None:
+                                    pc2_unblk = exact_double_exalt_hit_prob(
+                                        item, _is_hit, side=s, grade=grade,
+                                        bias_tag=tag, quality=float(item.max_quality),
+                                        side_split=side_split,
+                                    )
+                                results.append(_make_row(
+                                    f"{cat_name} ({item.max_quality}%) + Catalysing + {orb_name}{label_side} + Greater Exalt Omen",
+                                    pc2,
+                                    cc + greater_ex_omen_cost,
+                                    [],
+                                    unblocked_prob=pc2_unblk,
+                                ))
 
     # 2. Desecration (Preserved / Ancient Collarbone, 0 or 1 Echoes)
     if item.rarity == "rare" and not item.has_desecrated():
@@ -269,24 +564,38 @@ def compare_next_actions(
                 entries = item.desecrated_candidates(
                     side=s, poolname=None, include_normal=True,
                     lich_weight=lich_weight, min_ilvl=min_ilvl,
+                    blocked_families=bset,
+                )
+                entries_u = (
+                    item.desecrated_candidates(
+                        side=s, poolname=None, include_normal=True,
+                        lich_weight=lich_weight, min_ilvl=min_ilvl,
+                    )
+                    if bset is not None
+                    else None
                 )
                 for echoes in (0, 1):
                     p = exact_desecrate_hit_prob(entries, _is_hit, k=3, echoes=echoes)
                     if p <= 0:
                         continue
+                    p_unblk = (
+                        exact_desecrate_hit_prob(entries_u, _is_hit, k=3, echoes=echoes)
+                        if entries_u is not None
+                        else None
+                    )
                     echo_cost = 0.0
                     if echoes > 0:
                         p0 = exact_desecrate_hit_prob(entries, _is_hit, k=3, echoes=0)
                         # Expected Echoes spent = (1 - p0) * price(Echoes)
                         echo_cost = (1.0 - p0) * float(prices.get("Omen of Abyssal Echoes", 110.0))
                     cost = float(prices.get(bone, 195.0)) + omen_cost + echo_cost
-                    results.append({
-                        "action": f"{bone} ({s}){label_side}" + (" + Echoes" if echoes else ""),
-                        "prob": p,
-                        "cost_ex": cost,
-                        "ev_cost_to_hit_ex": cost / p,
-                        "top_hits": [],
-                    })
+                    results.append(_make_row(
+                        f"{bone} ({s}){label_side}" + (" + Echoes" if echoes else ""),
+                        p,
+                        cost,
+                        [],
+                        unblocked_prob=p_unblk,
+                    ))
 
             # Faction omens if any target is a Lich mod
             for poolname, omen_name in (
@@ -294,24 +603,230 @@ def compare_next_actions(
                 ("amanamu", "Omen of Liege Necromancy"),
                 ("kurgal", "Omen of Blackblooded Necromancy"),
             ):
-                entries = item.desecrated_candidates(side=s, poolname=poolname, include_normal=False)
+                entries = item.desecrated_candidates(
+                    side=s, poolname=poolname, include_normal=False, blocked_families=bset
+                )
                 p0 = exact_desecrate_hit_prob(entries, _is_hit, k=3, echoes=0)
                 if p0 <= 0:
                     continue
+                entries_u = (
+                    item.desecrated_candidates(side=s, poolname=poolname, include_normal=False)
+                    if bset is not None
+                    else None
+                )
                 for echoes in (0, 1):
                     p = exact_desecrate_hit_prob(entries, _is_hit, k=3, echoes=echoes)
+                    p_unblk = (
+                        exact_desecrate_hit_prob(entries_u, _is_hit, k=3, echoes=echoes)
+                        if entries_u is not None
+                        else None
+                    )
                     echo_cost = (1.0 - p0) * float(prices.get("Omen of Abyssal Echoes", 110.0)) if echoes else 0.0
                     cost = float(prices.get("Preserved Collarbone", 195.0)) + omen_cost + float(prices.get(omen_name, 1.5)) + echo_cost
-                    results.append({
-                        "action": f"Collarbone + {poolname.title()} Omen ({s}){label_side}" + (" + Echoes" if echoes else ""),
-                        "prob": p,
-                        "cost_ex": cost,
-                        "ev_cost_to_hit_ex": cost / p,
-                        "top_hits": [],
-                    })
+                    results.append(_make_row(
+                        f"Collarbone + {poolname.title()} Omen ({s}){label_side}" + (" + Echoes" if echoes else ""),
+                        p,
+                        cost,
+                        [],
+                        unblocked_prob=p_unblk,
+                    ))
 
     results.sort(key=lambda r: r["ev_cost_to_hit_ex"])
     return results
+
+
+def find_ilvl_sweetspot(
+    pool: Pool,
+    target_families: list[str],
+    *,
+    base: str | None = None,
+    max_tier: int = 1,
+    side: str | None = None,
+    grade: str = "normal",
+    min_ilvl: int = 1,
+    max_ilvl: int = 84,
+    side_split: bool = False,
+    blocked_families: set[str] | list[str] | None = None,
+    family_exemption: bool = True,
+) -> dict[str, Any]:
+    """Sweep item levels to find the optimal `ilvl` maximizing hit probability while
+    avoiding unnecessary high-weight mod-pool dilution ("dilution traps").
+
+    Works on any `Pool` (bundled rings or Craft of Exile 2 ingested slots).
+    """
+    targets = [t.strip() for t in target_families if t and t.strip()]
+    if not targets:
+        raise ValueError("find_ilvl_sweetspot requires at least one target family.")
+    if min_ilvl < 1:
+        raise ValueError(f"min_ilvl must be >= 1, got {min_ilvl}.")
+    if max_ilvl < min_ilvl:
+        raise ValueError(f"max_ilvl ({max_ilvl}) must be >= min_ilvl ({min_ilvl}).")
+
+    # Resolve target families and infer side when not explicitly specified
+    target_sides: set[str] = set()
+    absolute_unlock_ilvl: int | None = None
+    for fam_name in targets:
+        f_side, fam_dict = pool.find_family(fam_name)
+        target_sides.add(f_side)
+        for t in fam_dict["tiers"]:
+            tier_rank, req_ilvl, _, _, w = t
+            if w <= 0:
+                continue
+            if max_tier <= 0 or tier_rank <= max_tier:
+                if absolute_unlock_ilvl is None or req_ilvl < absolute_unlock_ilvl:
+                    absolute_unlock_ilvl = int(req_ilvl)
+
+    if side is not None:
+        eval_side: str | None = side
+    elif len(target_sides) == 1:
+        eval_side = next(iter(target_sides))
+    else:
+        eval_side = None
+
+    base_name = base or (next(iter(pool.bases.keys())) if pool.bases else "Gold Ring")
+    tset = set(targets)
+    bset = {f.strip() for f in (blocked_families or ()) if f and f.strip()} or None
+
+    def _is_hit(d: dict[str, Any]) -> bool:
+        if d["family"] not in tset:
+            return False
+        return max_tier <= 0 or d["tier"] <= 0 or d["tier"] <= max_tier
+
+    def _eval_at(lvl: int) -> tuple[float, float, float, list[dict[str, Any]]]:
+        it = Item(base_name, lvl, pool)
+        it.rarity = "rare"
+        dist = exact_add_distribution(
+            it,
+            side=eval_side,
+            grade=grade,
+            family_exemption=family_exemption,
+            blocked_families=bset,
+            side_split=side_split,
+        )
+        p_hit = sum(d["prob"] for d in dist if _is_hit(d))
+        tot_w = sum(d["weight"] for d in dist)
+        hit_w = sum(d["weight"] for d in dist if _is_hit(d))
+        return p_hit, tot_w, hit_w, dist
+
+    # Sweep [min_ilvl .. max_ilvl]
+    per_lvl: dict[int, tuple[float, float, float, list[dict[str, Any]]]] = {}
+    breakpoints: list[dict[str, Any]] = []
+    prev_keys: set[tuple[str, str, int]] | None = None
+    unlock_in_range: int | None = None
+
+    for lvl in range(min_ilvl, max_ilvl + 1):
+        p_hit, tot_w, hit_w, dist = _eval_at(lvl)
+        per_lvl[lvl] = (p_hit, tot_w, hit_w, dist)
+        if p_hit > 0 and unlock_in_range is None:
+            unlock_in_range = lvl
+
+        cur_keys = {(d["side"], d["family"], d["tier"]) for d in dist}
+        if unlock_in_range is not None:
+            if prev_keys is None or cur_keys != prev_keys:
+                added_non_hit = [
+                    d for d in dist
+                    if (prev_keys is None or (d["side"], d["family"], d["tier"]) not in prev_keys)
+                    and not _is_hit(d)
+                ]
+                newly_unlocked_fams = sorted({d["family"] for d in added_non_hit}) if prev_keys is not None else []
+                newly_unlocked_w = sum(d["weight"] for d in added_non_hit) if prev_keys is not None else 0.0
+                breakpoints.append({
+                    "ilvl": lvl,
+                    "hit_prob": p_hit,
+                    "expected_tries": (1.0 / p_hit) if p_hit > 0 else None,
+                    "total_weight": tot_w,
+                    "target_weight": hit_w,
+                    "newly_unlocked_families": newly_unlocked_fams,
+                    "newly_unlocked_dilution_weight": newly_unlocked_w,
+                })
+        prev_keys = cur_keys
+
+    if unlock_in_range is None:
+        hint = (
+            f" (lowest matching tier unlocks at ilvl {absolute_unlock_ilvl})"
+            if absolute_unlock_ilvl is not None
+            else ""
+        )
+        raise ValueError(
+            f"Target families {targets} (max_tier={max_tier}) have 0% hit rate across "
+            f"ilvl {min_ilvl}..{max_ilvl}{hint}."
+        )
+
+    # Pick ilvl with highest hit probability (ties broken by lowest ilvl)
+    optimal_ilvl = max(
+        range(unlock_in_range, max_ilvl + 1),
+        key=lambda lvl: (round(per_lvl[lvl][0], 12), -lvl),
+    )
+    opt_p, opt_tot_w, opt_hit_w, opt_dist = per_lvl[optimal_ilvl]
+
+    # Reference benchmarks at ilvl 82 and ilvl 84
+    p82 = per_lvl[82][0] if 82 in per_lvl else _eval_at(82)[0]
+    p84 = per_lvl[84][0] if 84 in per_lvl else _eval_at(84)[0]
+    gain_vs_82_pct = ((opt_p - p82) / p82 * 100.0) if p82 > 0 else None
+    gain_vs_84_pct = ((opt_p - p84) / p84 * 100.0) if p84 > 0 else None
+
+    # Identify dilution traps: non-hit family weight added between optimal_ilvl and max_ilvl
+    _, _, _, max_dist = per_lvl[max_ilvl]
+    opt_fam_w: dict[tuple[str, str], float] = {}
+    opt_fam_tiers: dict[tuple[str, str], set[int]] = {}
+    for d in opt_dist:
+        if _is_hit(d):
+            continue
+        k = (d["side"], d["family"])
+        opt_fam_w[k] = opt_fam_w.get(k, 0.0) + d["weight"]
+        opt_fam_tiers.setdefault(k, set()).add(d["tier"])
+
+    max_fam_w: dict[tuple[str, str], float] = {}
+    max_fam_tiers: dict[tuple[str, str], dict[int, int]] = {}
+    max_fam_text: dict[tuple[str, str], str] = {}
+    for d in max_dist:
+        if _is_hit(d):
+            continue
+        k = (d["side"], d["family"])
+        max_fam_w[k] = max_fam_w.get(k, 0.0) + d["weight"]
+        max_fam_tiers.setdefault(k, {})[d["tier"]] = d["ilvl"]
+        max_fam_text[k] = d["text"]
+
+    dilution_traps: list[dict[str, Any]] = []
+    for k, w_max in max_fam_w.items():
+        w_opt = opt_fam_w.get(k, 0.0)
+        avoided_w = w_max - w_opt
+        if avoided_w <= 1e-9:
+            continue
+        opt_t = opt_fam_tiers.get(k, set())
+        added_tiers = {t: lvl for t, lvl in max_fam_tiers[k].items() if t not in opt_t}
+        first_trap_ilvl = min(added_tiers.values()) if added_tiers else optimal_ilvl + 1
+        dilution_traps.append({
+            "family": k[1],
+            "side": k[0],
+            "text": max_fam_text[k],
+            "unlock_ilvl": first_trap_ilvl,
+            "avoided_weight": avoided_w,
+            "tiers_avoided": len(added_tiers) if added_tiers else 1,
+        })
+    dilution_traps.sort(key=lambda tr: (-tr["avoided_weight"], tr["unlock_ilvl"], tr["family"]))
+
+    return {
+        "base": base_name,
+        "targets": targets,
+        "max_tier": max_tier,
+        "side": eval_side,
+        "grade": grade,
+        "min_ilvl": min_ilvl,
+        "max_ilvl": max_ilvl,
+        "unlock_ilvl": unlock_in_range,
+        "optimal_ilvl": optimal_ilvl,
+        "optimal_hit_prob": opt_p,
+        "optimal_expected_tries": 1.0 / opt_p,
+        "optimal_total_weight": opt_tot_w,
+        "optimal_target_weight": opt_hit_w,
+        "ilvl82_hit_prob": p82,
+        "ilvl84_hit_prob": p84,
+        "gain_vs_ilvl82_pct": gain_vs_82_pct,
+        "gain_vs_ilvl84_pct": gain_vs_84_pct,
+        "dilution_traps": dilution_traps,
+        "breakpoints": breakpoints,
+    }
 
 
 # --- Exact Single-Craft MDP Optimal-Policy Solver ----------------------------
