@@ -1,4 +1,4 @@
-"""poe2-craftsim: Exact Path of Exile 2 (0.5.5) single-craft MDP optimizer
+"""poe2-craftsim: Exact Path of Exile 2 (1.0) single-craft MDP optimizer
 and profit-craft Monte Carlo batch funnel simulator.
 """
 from .coe2 import Coe2Database, fetch_coe2_data, load_coe2_file, parse_coe2_json
@@ -30,6 +30,7 @@ from .model import (
     parse_item_text,
 )
 from .ops import Crafter
+from .poe2db import load_poe2db_pool, poe2db_slot_to_pool_dict
 from .prices import fetch_ninja_prices
 from .sim import load_prices, run_sensitivity, simulate
 
@@ -52,6 +53,8 @@ __all__ = [
     "TargetMod",
     "Valuer",
     "Crafter",
+    "load_poe2db_pool",
+    "poe2db_slot_to_pool_dict",
     "catalyst_expected_gain",
     "catalyst_factor",
     "catalyst_gain",

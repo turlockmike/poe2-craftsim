@@ -375,7 +375,7 @@ def main(argv: list[str] | None = None) -> None:
     _ensure_utf8()
     ap = argparse.ArgumentParser(
         prog="poe2-craftsim",
-        description="Path of Exile 2 (0.5.5) exact single-craft MDP optimizer & profit-craft batch funnel simulator.",
+        description="Path of Exile 2 (1.0) exact single-craft MDP optimizer & profit-craft batch funnel simulator.",
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -464,7 +464,7 @@ def main(argv: list[str] | None = None) -> None:
     a.set_defaults(fn=cmd_value)
 
     a = sub.add_parser("fetch-prices", help="Fetch live PoE 2 exchange prices from poe.ninja")
-    a.add_argument("--league", default="Forbidden Rites", help="Active PoE 2 league name on poe.ninja")
+    a.add_argument("--league", default="Conquerors of Wraeclast", help="Active PoE 2 league name on poe.ninja")
     a.add_argument("--out", default="data/prices_live.json", help="Output JSON path")
     a.set_defaults(fn=cmd_fetch_prices)
 

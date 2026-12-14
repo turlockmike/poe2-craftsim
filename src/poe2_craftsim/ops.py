@@ -1,4 +1,4 @@
-"""PoE 2 (0.5.5) crafting action engine for single crafts and batch profit funnels."""
+"""PoE 2 (1.0) crafting action engine for single crafts and batch profit funnels."""
 from __future__ import annotations
 
 import random
@@ -418,7 +418,19 @@ class Crafter:
         if not e:
             raise SystemExit(f"essence {name!r} not in pool file")
 
-        replaces = bool(e.get("replaces", False)) or name.startswith(("Perfect Essence", "Essence of the Breach")) or "Alloy" in name
+        corrupted_essences = (
+            "Essence of Hysteria",
+            "Essence of Horror",
+            "Essence of Delirium",
+            "Essence of Insanity",
+            "Essence of the Abyss",
+        )
+        replaces = (
+            bool(e.get("replaces", False))
+            or name.startswith(("Perfect Essence", "Essence of the Breach"))
+            or name in corrupted_essences
+            or "Alloy" in name
+        )
         target_side = e["side"]
         fam_name = e["family"]
 
@@ -678,6 +690,90 @@ class Crafter:
             it.exit_reason = f"{name}:brick"
         return "STOP"
 
+    def op_flux(self, it: Item, st: dict[str, Any]) -> bool:
+        """PoE 2 1.0 Resistance Flux (`Blazing`, `Chilling`, `Crackling`, `Void Flux`).
+
+        Swaps one non-fractured explicit resistance modifier into the target resistance
+        family at an equivalent tier, failing cleanly if the target resistance already
+        exists on the item or no eligible source resistance is present.
+        """
+        flux_map = {
+            "Blazing Flux": ("fire_res", {"cold_res", "ltng_res"}),
+            "Chilling Flux": ("cold_res", {"fire_res", "ltng_res"}),
+            "Crackling Flux": ("ltng_res", {"fire_res", "cold_res"}),
+            "Void Flux": ("chaos_res", {"fire_res", "cold_res", "ltng_res"}),
+        }
+        if it.corrupted:
+            return False
+        name = st.get("name") or st.get("flux")
+        if name not in flux_map:
+            raise SystemExit(f"unknown flux {name!r}; expected one of {sorted(flux_map)}")
+        target_fam, source_fams = flux_map[name]
+        if target_fam in it.families():
+            return False
+
+        from_fam = st.get("from_family")
+        eligible = [
+            m for m in it.mods
+            if not m.fractured
+            and m.family in source_fams
+            and (from_fam is None or m.family == from_fam)
+        ]
+        if not eligible:
+            return False
+
+        try:
+            target_side, fam_obj = self.pool.find_family(target_fam)
+        except KeyError:
+            return False
+        all_target_tiers = sorted(fam_obj["tiers"], key=lambda t: t[0])
+        if not all_target_tiers:
+            return False
+        # Respect item.ilvl cap (only roll tiers with ilvl <= it.ilvl; fallback to lowest tier if ilvl is very low).
+        target_tiers = [t for t in all_target_tiers if t[1] <= it.ilvl] or [all_target_tiers[-1]]
+
+        default_ex = {"Blazing Flux": 10.5, "Crackling Flux": 11.1, "Chilling Flux": 13.8, "Void Flux": 17.3}[name]
+        self.pay(it, name, default=default_ex)
+
+        chosen = self._r().choice(eligible)
+        # Preserve equivalent relative tier (T1->T1, T2->T2). For tier<=0 (Essence/crafted resists),
+        # infer source tier index from `chosen.value` against `src_tiers` instead of defaulting to T1!
+        try:
+            _, src_fam_obj = self.pool.find_family(chosen.family)
+            src_tiers = sorted(src_fam_obj["tiers"], key=lambda t: t[0])
+            if chosen.tier > 0:
+                src_idx = next((i for i, t in enumerate(src_tiers) if t[0] == chosen.tier), len(src_tiers) - 1)
+            else:
+                src_idx = min(
+                    range(len(src_tiers)),
+                    key=lambda i: 0.0 if src_tiers[i][2] <= chosen.value <= src_tiers[i][3] else abs((src_tiers[i][2] + src_tiers[i][3]) / 2.0 - chosen.value),
+                )
+            rel = src_idx / max(1, len(src_tiers) - 1) if len(src_tiers) > 1 else 0.0
+            raw_dst_idx = min(len(all_target_tiers) - 1, max(0, int(round(rel * (len(all_target_tiers) - 1)))))
+            # Clamp to the highest tier in `target_tiers` whose tier number >= raw_dst_tier.
+            wanted_tier_num = all_target_tiers[raw_dst_idx][0]
+            dst_tier = next((t for t in target_tiers if t[0] >= wanted_tier_num), target_tiers[-1])
+        except KeyError:
+            dst_idx = min(len(target_tiers) - 1, max(0, max(1, chosen.tier) - 1))
+            dst_tier = target_tiers[dst_idx]
+        val = self._r().randint(dst_tier[2], dst_tier[3])
+        it.remove(chosen)
+        it.mods.append(Mod(
+            target_fam,
+            target_side,
+            dst_tier[0],
+            dst_tier[1],
+            val,
+            fam_obj["text"],
+            fam_obj.get("tags", []),
+            crafted=chosen.crafted,
+            desecrated=chosen.desecrated,
+            fractured=False,
+            lo=dst_tier[2],
+            hi=dst_tier[3],
+        ))
+        return True
+
     def op_stop_if(self, it: Item, st: dict[str, Any]) -> Any:
         if evaluate_expr(st["when"], it.features()):
             it.exit_reason = st.get("label", "stopped")
@@ -710,6 +806,8 @@ class Crafter:
             fn = getattr(self, "op_" + st["op"], None)
             if not fn:
                 raise SystemExit(f"unknown op {st['op']!r}")
+            if it.corrupted and st["op"] not in ("gate", "stop_if", "abort_if", "branch", "loop"):
+                continue
             until = st.get("until")
             reps = int(st.get("times", 1)) if not until else int(st.get("max_reps", 50))
             for _ in range(reps):

@@ -1,4 +1,4 @@
-"""Core PoE 2 (0.5.5) item, modifier pool, catalyst, and valuation model."""
+"""Core PoE 2 (1.0) item, modifier pool, catalyst, and valuation model."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,7 @@ import random
 import re
 from typing import Any
 
-# Verified PoE 2 0.5.x Minimum Modifier Level gates (POE2_HTC / Craft of Exile).
+# Verified PoE 2 1.0 Minimum Modifier Level gates (POE2_HTC / Craft of Exile).
 # Note: Minimum Modifier Level NEVER removes a mod family from the pool; if no
 # tier of a family meets the floor, the highest rollable tier of that family stays.
 CURRENCY_MIN_ILVL: dict[str, int] = {
@@ -216,6 +216,7 @@ class Item:
         self.rare_max_prefix: int = int(base_info.get("max_prefix", 3))
         self.rare_max_suffix: int = int(base_info.get("max_suffix", 3))
         self.rarity: str = "normal"
+        self.corrupted: bool = False
         self.cost: float = 0.0
         self.log: list[tuple[str, Any]] = []
         self.stage_reached: str = "start"
@@ -240,6 +241,7 @@ class Item:
         it.quality = self.quality
         it.quality_tag = self.quality_tag
         it.rarity = self.rarity
+        it.corrupted = self.corrupted
         it.cost = self.cost
         it.stage_reached = self.stage_reached
         it.exit_reason = self.exit_reason
@@ -418,7 +420,7 @@ class Item:
         """Build candidate reveal entries for Well of Souls on `side`.
 
         - With a faction omen (`poolname` in ulaman/amanamu/kurgal):
-          draws from that faction's exclusive pool (matches PoE 2 0.5.5
+          draws from that faction's exclusive pool (matches PoE 2 1.0
           "next Desecration will reveal <Faction> modifiers").
         - Without a faction omen (`poolname is None`):
           by default (`include_normal=True`) combines the normal pool of `side`
@@ -654,8 +656,21 @@ class Valuer:
 
 # --- In-game Ctrl+C item parser ----------------------------------------------
 _MOD_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("gem_level_minion", re.compile(r"\+(\d+)\s+to Level of all Minion Skills", re.I)),
+    ("gem_level_spell", re.compile(r"\+(\d+)\s+to Level of all Spell Skills", re.I)),
+    ("gem_level_melee", re.compile(r"\+(\d+)\s+to Level of all Melee Skills", re.I)),
+    ("gem_level_projectile", re.compile(r"\+(\d+)\s+to Level of all Projectile Skills", re.I)),
+    ("gem_level_trap", re.compile(r"\+(\d+)\s+to Level of all Trap Skills", re.I)),
+    ("move_speed", re.compile(r"(\d+)%\s+increased Movement Speed", re.I)),
+    ("spirit", re.compile(r"\+(\d+)\s+to Spirit", re.I)),
+    ("flat_es", re.compile(r"\+(\d+)\s+to maximum Energy Shield", re.I)),
+    ("energyshieldpercent", re.compile(r"(\d+)%\s+increased maximum Energy Shield", re.I)),
+    ("inc_es", re.compile(r"(\d+)%\s+increased Energy Shield(?!\s+Recharge)", re.I)),
+    ("energyshieldregeneration", re.compile(r"(\d+)%\s+increased Energy Shield Recharge Rate", re.I)),
     ("life", re.compile(r"\+(\d+)\s+to maximum Life", re.I)),
+    ("maximumlifeincreasepercent", re.compile(r"(\d+)%\s+increased maximum Life", re.I)),
     ("mana", re.compile(r"\+(\d+)\s+to maximum Mana", re.I)),
+    ("maximummanaincreasepercent", re.compile(r"(\d+)%\s+increased maximum Mana", re.I)),
     ("evasion", re.compile(r"\+(\d+)\s+to Evasion Rating", re.I)),
     ("accuracy", re.compile(r"\+(\d+)\s+to Accuracy Rating", re.I)),
     ("phys_att", re.compile(r"Adds\s+(\d+)\s+to\s+(\d+)\s+Physical Damage to Attacks", re.I)),
@@ -666,14 +681,18 @@ _MOD_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("hyb_fire_chaos", re.compile(r"\+(\d+)%\s+to Fire and Chaos Resistances", re.I)),
     ("hyb_cold_chaos", re.compile(r"\+(\d+)%\s+to Cold and Chaos Resistances", re.I)),
     ("hyb_ltng_chaos", re.compile(r"\+(\d+)%\s+to Lightning and Chaos Resistances", re.I)),
-    ("fire_res", re.compile(r"\+(\d+)%\s+to Fire Resistance", re.I)),
-    ("cold_res", re.compile(r"\+(\d+)%\s+to Cold Resistance", re.I)),
-    ("ltng_res", re.compile(r"\+(\d+)%\s+to Lightning Resistance", re.I)),
-    ("chaos_res", re.compile(r"\+(\d+)%\s+to Chaos Resistance", re.I)),
+    ("fire_res", re.compile(r"^\+(\d+)%\s+to Fire Resistance", re.I)),
+    ("cold_res", re.compile(r"^\+(\d+)%\s+to Cold Resistance", re.I)),
+    ("ltng_res", re.compile(r"^\+(\d+)%\s+to Lightning Resistance", re.I)),
+    ("chaos_res", re.compile(r"^\+(\d+)%\s+to Chaos Resistance", re.I)),
     ("rarity_s", re.compile(r"(\d+)%\s+increased Rarity of Items found", re.I)),
     ("attack_speed", re.compile(r"(\d+)%\s+increased Attack Speed", re.I)),
     ("skill_speed", re.compile(r"(\d+)%\s+increased Skill Speed", re.I)),
     ("cast_speed", re.compile(r"(\d+)%\s+increased Cast Speed", re.I)),
+    ("spelldamage", re.compile(r"(\d+)%\s+increased Spell Damage", re.I)),
+    ("spellcriticalstrikechanceincrease", re.compile(r"(\d+)%\s+increased Critical Spell Chance", re.I)),
+    ("criticalstrikechanceincrease", re.compile(r"(\d+)%\s+increased Critical Hit Chance", re.I)),
+    ("criticalstrikemultiplier", re.compile(r"\+(\d+)%\s+to Critical Damage Bonus", re.I)),
     ("str", re.compile(r"\+(\d+)\s+to Strength(?!\s+and)", re.I)),
     ("dex", re.compile(r"\+(\d+)\s+to Dexterity(?!\s+and)", re.I)),
     ("int", re.compile(r"\+(\d+)\s+to Intelligence", re.I)),
@@ -691,10 +710,44 @@ _MOD_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("light_radius", re.compile(r"(\d+)%\s+increased Light Radius", re.I)),
 ]
 
+_FAMILY_ALIASES: dict[str, tuple[str, ...]] = {
+    "str": ("strength",),
+    "dex": ("dexterity",),
+    "int": ("intelligence",),
+    "all_attr": ("allattributes",),
+    "attack_speed": ("increasedattackspeed",),
+    "accuracy": ("increasedaccuracy",),
+    "evasion": ("increasedevasionrating",),
+    "phys_att": ("physicaldamage",),
+    "fire_att": ("firedamage",),
+    "cold_att": ("colddamage",),
+    "ltng_att": ("lightningdamage",),
+    "fire_pct": ("firedamagepercentage",),
+    "cold_pct": ("colddamagepercentage",),
+    "ltng_pct": ("lightningdamagepercentage",),
+    "chaos_pct": ("increasedchaosdamage",),
+    "life_regen": ("liferegeneration",),
+    "mana_regen": ("manaregeneration",),
+    "life_leech": ("lifeleech",),
+    "mana_leech": ("manaleech",),
+    "life_kill": ("lifegainedfromenemydeath",),
+    "mana_kill": ("managainedfromenemydeath",),
+}
 
-def _infer_tier(pool: Pool, fam_name: str, val: int) -> tuple[str, int, int, int, int, str, list[str]]:
+
+def _resolve_pool_family(pool: Pool, fam_name: str) -> str:
     if fam_name in pool._by_family:
-        side, fam = pool.find_family(fam_name)
+        return fam_name
+    for alt in _FAMILY_ALIASES.get(fam_name, ()):
+        if alt in pool._by_family:
+            return alt
+    return fam_name
+
+
+def _infer_tier(pool: Pool, fam_name: str, val: int) -> tuple[str, str, int, int, int, int, str, list[str]]:
+    resolved = _resolve_pool_family(pool, fam_name)
+    if resolved in pool._by_family:
+        side, fam = pool.find_family(resolved)
         best = fam["tiers"][0]
         for t in fam["tiers"]:
             if t[2] <= val <= t[3]:
@@ -702,9 +755,9 @@ def _infer_tier(pool: Pool, fam_name: str, val: int) -> tuple[str, int, int, int
                 break
             if abs((t[2] + t[3]) / 2 - val) < abs((best[2] + best[3]) / 2 - val):
                 best = t
-        return side, best[0], best[1], best[2], best[3], fam["text"], fam.get("tags", [])
-    side = "suffix" if fam_name in ("attack_speed", "skill_speed") or fam_name.startswith("hyb_") else "prefix"
-    return side, 1, 65, val, val, f"{fam_name} #", list(pool.family_tags(fam_name))
+        return resolved, side, best[0], best[1], best[2], best[3], fam["text"], fam.get("tags", [])
+    side = "suffix" if fam_name in ("attack_speed", "skill_speed", "gem_level_minion") or fam_name.startswith("hyb_") else "prefix"
+    return resolved, side, 1, 65, val, val, f"{resolved} #", list(pool.family_tags(resolved))
 
 
 def parse_item_text(text: str, pool: Pool, default_base: str = "Gold Ring", default_ilvl: int = 82) -> Item:
@@ -713,11 +766,14 @@ def parse_item_text(text: str, pool: Pool, default_base: str = "Gold Ring", defa
     base = default_base
     ilvl = default_ilvl
     rarity = None
+    corrupted = False
     quality = 0
     quality_tag = None
 
     for ln in lines:
-        if ln.startswith("Rarity:"):
+        if ln == "Corrupted":
+            corrupted = True
+        elif ln.startswith("Rarity:"):
             rarity = ln.split(":", 1)[1].strip().lower()
         elif ln.startswith("Item Level:"):
             m = re.search(r"(\d+)", ln)
@@ -741,6 +797,7 @@ def parse_item_text(text: str, pool: Pool, default_base: str = "Gold Ring", defa
                     break
 
     it = Item(base, ilvl, pool)
+    it.corrupted = corrupted
     it.quality = quality
     it.quality_tag = quality_tag
 
@@ -748,22 +805,39 @@ def parse_item_text(text: str, pool: Pool, default_base: str = "Gold Ring", defa
     mod_lines = lines
     if "--------" in text:
         blocks = [b.strip() for b in text.split("--------") if b.strip()]
-        # Explicit mods are normally in the last block containing +/- stat lines
+        # Explicit mods are normally in the last block containing +/- stat lines;
+        # exclude header/metadata/implicit/footer blocks (Corrupted, Mirrored, Unidentified, Note:, etc.).
         candidate_blocks = [
             b for b in blocks
-            if not b.startswith(("Item Class:", "Requirements:", "Item Level:", "Sockets:"))
+            if not b.startswith(("Item Class:", "Rarity:", "Requirements:", "Requires:", "Item Level:", "Sockets:", "Quality:", "Note:", "Place into ", "Right click ", "{ Implicit Modifier", "{ Rune Modifier", "{ Enchant Modifier"))
+            and b.strip().lower() not in ("corrupted", "mirrored", "unidentified")
             and "(implicit)" not in b.lower()
+            and "(rune)" not in b.lower()
+            and "(enchant)" not in b.lower()
         ]
         if candidate_blocks:
             mod_lines = [ln.strip() for ln in candidate_blocks[-1].splitlines() if ln.strip()]
 
+    skip_header = False
+    hdr_fractured = False
+    hdr_desecrated = False
+    hdr_crafted = False
     for ln in mod_lines:
-        if "(implicit)" in ln.lower():
+        if ln.startswith("{") and ln.endswith("}"):
+            low_h = ln.lower()
+            skip_header = any(k in low_h for k in ("implicit", "rune", "enchant"))
+            hdr_fractured = "fractured" in low_h
+            hdr_desecrated = "desecrated" in low_h
+            hdr_crafted = "crafted" in low_h
             continue
-        fractured = "(fractured)" in ln.lower()
-        desecrated = "(desecrated)" in ln.lower()
-        crafted = "(crafted)" in ln.lower()
-        clean = re.sub(r"\s*\([^)]*\)\s*", " ", ln).strip()
+        low_ln = ln.lower()
+        if skip_header or "(implicit)" in low_ln or "(rune)" in low_ln or "(enchant)" in low_ln:
+            continue
+        fractured = hdr_fractured or ("(fractured)" in low_ln)
+        desecrated = hdr_desecrated or ("(desecrated)" in low_ln)
+        crafted = hdr_crafted or ("(crafted)" in low_ln)
+        clean = re.sub(r"\([^)]*\)", "", ln)
+        clean = re.sub(r"\s+", " ", clean).strip()
         for fam_name, pat in _MOD_PATTERNS:
             m = pat.search(clean)
             if m:
@@ -774,10 +848,32 @@ def parse_item_text(text: str, pool: Pool, default_base: str = "Gold Ring", defa
                 # Distinguish prefix vs suffix rarity if one already exists
                 if fam_name == "rarity_s" and "rarity_s" in it.families():
                     fam_name = "rarity_p"
-                side, tier, milvl, lo, hi, mtext, tags = _infer_tier(pool, fam_name, val)
+                resolved_fam, side, tier, milvl, lo, hi, mtext, tags = _infer_tier(pool, fam_name, val)
                 it.mods.append(Mod(
-                    fam_name, side, tier, milvl, val, mtext, tags,
+                    resolved_fam, side, tier, milvl, val, mtext, tags,
                     crafted=crafted, desecrated=desecrated, fractured=fractured, lo=lo, hi=hi,
+                ))
+                break
+
+    # Collapse PoE2 two-line hybrid ES + Mana / ES + Life modifiers when a second `inc_es` line
+    # accompanies a `mana` or `life` line (e.g., Focus/Helmet `(21-42)% inc ES` + `+(17-39) Mana`).
+    inc_es_mods = [m for m in it.mods if m.family == "inc_es"]
+    if len(inc_es_mods) >= 2:
+        smaller_es = min(inc_es_mods, key=lambda m: m.value)
+        for pair_fam, hyb_fam in (("mana", "baselocaldefencesandmana"), ("life", "baselocaldefencesandlife")):
+            if hyb_fam not in pool._by_family:
+                continue
+            pair_mod = next((m for m in it.mods if m.family == pair_fam), None)
+            if pair_mod is not None:
+                it.mods.remove(smaller_es)
+                it.mods.remove(pair_mod)
+                rf, side, tier, milvl, lo, hi, mtext, tags = _infer_tier(pool, hyb_fam, smaller_es.value)
+                it.mods.append(Mod(
+                    rf, side, tier, milvl, smaller_es.value, mtext, tags,
+                    crafted=(smaller_es.crafted or pair_mod.crafted),
+                    desecrated=(smaller_es.desecrated or pair_mod.desecrated),
+                    fractured=(smaller_es.fractured or pair_mod.fractured),
+                    lo=lo, hi=hi,
                 ))
                 break
 

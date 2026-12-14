@@ -1,6 +1,6 @@
 # poe2-craftsim
 
-**Exact Path of Exile 2 (0.5.5) single-craft MDP optimizer and profit-craft batch funnel simulator.**
+**Exact Path of Exile 2 (1.0 — Conquerors of Wraeclast) single-craft MDP optimizer and profit-craft batch funnel simulator.**
 
 Zero external dependencies (pure Python 3.11+ stdlib). Built for two jobs that most crafting tools separate:
 
@@ -95,17 +95,19 @@ poe2-craftsim ingest-slot "Solar Amulet" --ilvl 82 --out data/amulet_pool.json
 # Sweep a single currency across 0.5x..3.0x to find exact breakeven
 poe2-craftsim sensitivity recipes/keyson_day3_attack_nolight.json --currency "Greater Essence of Opulence"
 
-# Fetch live PoE 2 exchange rates (Currency, Ritual omens, Abyss bones, Breach catalysts, Essences)
-poe2-craftsim fetch-prices --league "Forbidden Rites" --out data/prices_live.json
+# Fetch live PoE 2 1.0 exchange rates (Currency, Expedition Fluxes, Forgemarks, Ritual omens, Abyss bones, Breach catalysts, Essences)
+poe2-craftsim fetch-prices --league "Conquerors of Wraeclast" --out data/prices_live.json
 poe2-craftsim run recipes/keyson_day3_attack_nolight.json --prices data/prices_live.json
 ```
 
 ---
 
-## PoE 2 (0.5.5) Mechanics Modeled
+## PoE 2 (1.0) Mechanics Modeled
 
 | Mechanic | Implementation |
 |---|---|
+| **PoE 2 1.0 Resistance Fluxes (`op_flux`)** | Models `Blazing`, `Chilling`, `Crackling`, and `Void Flux` tier-preserving resistance swaps with duplicate-family guard, fractured guard, `corrupted` guard, and `ilvl` cap enforcement. |
+| **poe2db 1.0 Multi-Slot Adapter (`poe2db.py`)** | Zero-dep `load_poe2db_pool` / `poe2db_slot_to_pool_dict` converts all PoE 2 1.0 slots (Helmets, Boots, Gloves, Body Armours, Foci, Belts, Rings, Amulets, Sceptres) directly into `Pool` objects. |
 | **Minimum Modifier Level** | Verified `Greater=35`, `Perfect=50`, `Ancient Bone=40` with PoE 2's **family-exemption rule** (if no tier of a family meets the floor, the highest rollable tier of that family stays in the pool). |
 | **Catalysts & `Omen of Catalysing Exaltation`** | Per-orb quality gain `round(clamp(30 * e^(-ilvl/30) - 0.3, 1, 20))` (20% chance `1→2`); weight boost `1 + 0.2*q` up to 20% (`5.0×`), `+0.12/%` above 20% (`7.4×` at 40%); floor-rounded quality stat scaling; freely combines with `Greater`/`Perfect Exalt` and `Sinistral`/`Dextral Exaltation`. |
 | **Desecration (Well of Souls)** | Exact 3-choice weighted-without-replacement math across distinct families. Plain bones roll combined normal + Lich mods (empirical default `lich_weight=2500`); faction omens (`Sovereign`/Ulaman, `Liege`/Amanamu, `Blackblooded`/Kurgal) roll faction pools. Full `Omen of Abyssal Echoes` rerolls and `Omen of Light` desecrated-only Annul retry loops. |
@@ -125,9 +127,10 @@ src/poe2_craftsim/
   markov.py   # Exact absorbing Markov chain (Q, R) solver & stop-point counterfactuals
   coe2.py     # Craft of Exile 2 upstream multi-slot fetcher & pool ingester
   sim.py      # Profit-craft Monte Carlo batch funnel runner & sensitivity sweeps
-  prices.py   # Zero-dependency poe.ninja PoE 2 exchange fetcher
+  poe2db.py   # Zero-dependency poe2db.tw 1.0 ModsView multi-slot adapter
+  prices.py   # Zero-dependency poe.ninja PoE 2 1.0 exchange fetcher (incl. Expedition Fluxes & Forgemarks)
   cli.py      # Unified CLI (run, compare, trace, odds, sweetspot, solve, markov, stops, sensitivity, value, fetch-prices, fetch-coe2, ingest-slot)
-data/         # 0.5.5 ring mod pool, day-3 & mid-league prices, dual floor/patient value tables
+data/         # PoE 2 ring mod pool, day-3 & mid-league prices, dual floor/patient value tables
 recipes/      # Profit-craft funnel recipes (Keyson Day 3-5 attack rings, MF Gold Rings)
 targets/      # Single-craft MDP target specs
 chains/       # Explicit absorbing Markov chain (Q, R) state-machine recipes

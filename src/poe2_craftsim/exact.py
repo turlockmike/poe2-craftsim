@@ -272,7 +272,7 @@ def exact_desecrate_hit_prob(
             fam_hit[fam] = fam_hit.get(fam, 0.0) + w
 
     total_w = sum(fam_total.values())
-    if total_w <= 0:
+    if total_w <= 0 or sum(fam_hit.values()) <= 0.0:
         return 0.0
 
     fams = list(fam_total.keys())
@@ -322,7 +322,10 @@ def exact_desecrate_hit_prob(
                     p_miss += p1 * p2 * (sum_k / rem2)
 
     p_hit_one = max(0.0, min(1.0, 1.0 - p_miss))
-    return 1.0 - (1.0 - p_hit_one) ** (1 + echoes)
+    if p_hit_one < 1e-12:
+        return 0.0
+    p_final = 1.0 - (1.0 - p_hit_one) ** (1 + echoes)
+    return 0.0 if p_final < 1e-12 else p_final
 
 
 def _catalyst_fill_cost(item: Item, cat_name: str, prices: dict[str, float], target_q: int | None = None) -> float:
@@ -375,6 +378,36 @@ def compute_block_summary(
     }
 
 
+def _slot_craft_rules(base_name: str) -> tuple[bool, str, str, bool]:
+    """Infer PoE2 1.0 `(allow_catalysts, preserved_bone, ancient_bone, allow_lord_omens)` from item base/slot.
+
+    - Rings & Amulets: Breach Catalysts allowed; Collarbone; Abyssal Lord Omens allowed.
+    - Belts: NO Catalysts; Collarbone; Abyssal Lord Omens allowed.
+    - Armour / Focus / Shields: NO Catalysts; Rib; NO Abyssal Lord Omens.
+    - Weapons / Quivers: NO Catalysts; Jawbone; Abyssal Lord Omens allowed.
+    """
+    b = (base_name or "").lower()
+    if any(k in b for k in ("ring", "amulet")):
+        return True, "Preserved Collarbone", "Ancient Collarbone", True
+    if any(k in b for k in ("belt", "sash")):
+        return False, "Preserved Collarbone", "Ancient Collarbone", True
+    if any(k in b for k in (
+        "helmet", "helm", "tiara", "circlet", "crown", "hood", "mask",
+        "boots", "sandal", "greaves", "slipper", "shoes",
+        "gloves", "cuff", "gauntlet", "wrap", "mitts",
+        "body", "armour", "robe", "raiment", "regalia", "vestment", "coat", "plate", "brigandine", "tunic", "garb",
+        "focus", "foci", "shield", "buckler", "targe",
+    )):
+        return False, "Preserved Rib", "Ancient Rib", False
+    if any(k in b for k in (
+        "wand", "sceptre", "staff", "bow", "crossbow", "mace", "sword", "axe",
+        "dagger", "claw", "quarterstaff", "spear", "flail", "quiver", "weapon",
+    )):
+        return False, "Preserved Jawbone", "Ancient Jawbone", True
+    # Default for synthetic ring-pool unit tests with custom base names
+    return True, "Preserved Collarbone", "Ancient Collarbone", True
+
+
 def compare_next_actions(
     item: Item,
     target_families: list[str],
@@ -385,6 +418,7 @@ def compare_next_actions(
     blocked_families: set[str] | list[str] | None = None,
     side_split: bool = False,
     include_greater_exalt_omen: bool = True,
+    allow_catalysts: bool | None = None,
 ) -> list[dict[str, Any]]:
     """Exact comparison of every candidate next orb/omen/catalyst on `item`.
 
@@ -424,6 +458,10 @@ def compare_next_actions(
         return row
 
     results: list[dict[str, Any]] = []
+    if getattr(item, "corrupted", False):
+        return results
+    slot_allow_cat, preserved_bone, ancient_bone, allow_lord_omens = _slot_craft_rules(item.base)
+    can_catalyse = slot_allow_cat if allow_catalysts is None else bool(allow_catalysts)
     greater_ex_omen_cost = float(prices.get("Omen of Greater Exaltation", 10.0))
 
     # 1. Exalt variants (normal, greater, perfect) x optional side omen x optional Greater Exaltation omen
@@ -496,7 +534,9 @@ def compare_next_actions(
                             unblocked_prob=p2_unblk,
                         ))
 
-                # Catalysing Exaltation for every catalyst whose tag appears on a target family
+                # Catalysing Exaltation for every catalyst whose tag appears on a target family (Rings/Amulets only)
+                if not can_catalyse:
+                    continue
                 for cat_name, tag in CATALYST_TAG_MAP.items():
                     if tag not in target_tags:
                         continue
@@ -558,8 +598,8 @@ def compare_next_actions(
                 label_side = f" + {'Sinistral' if s == 'prefix' else 'Dextral'} Necro"
 
             for bone, min_ilvl in (
-                ("Preserved Collarbone", 0),
-                ("Ancient Collarbone", CURRENCY_MIN_ILVL["ancient_bone"]),
+                (preserved_bone, 0),
+                (ancient_bone, CURRENCY_MIN_ILVL["ancient_bone"]),
             ):
                 entries = item.desecrated_candidates(
                     side=s, poolname=None, include_normal=True,
@@ -576,7 +616,7 @@ def compare_next_actions(
                 )
                 for echoes in (0, 1):
                     p = exact_desecrate_hit_prob(entries, _is_hit, k=3, echoes=echoes)
-                    if p <= 0:
+                    if p <= 1e-12:
                         continue
                     p_unblk = (
                         exact_desecrate_hit_prob(entries_u, _is_hit, k=3, echoes=echoes)
@@ -597,7 +637,9 @@ def compare_next_actions(
                         unblocked_prob=p_unblk,
                     ))
 
-            # Faction omens if any target is a Lich mod
+            # Faction omens if any target is a Lich mod (Jewellery & Weapons only in PoE2 1.0)
+            if not allow_lord_omens:
+                continue
             for poolname, omen_name in (
                 ("ulaman", "Omen of Sovereign Necromancy"),
                 ("amanamu", "Omen of Liege Necromancy"),

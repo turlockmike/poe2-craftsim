@@ -10,6 +10,8 @@ from typing import Any
 NINJA_URL = "https://poe.ninja/poe2/api/economy/exchange/current/overview"
 CRAFT_TYPES = [
     "Currency",
+    "Expedition",  # PoE 2 1.0 Resistance Fluxes (Blazing/Chilling/Crackling/Void Flux)
+    "Forgemarks",  # PoE 2 1.0 Forgemarks
     "Abyss",       # Abyssal bones
     "Ritual",      # Omens
     "Breach",      # Catalysts

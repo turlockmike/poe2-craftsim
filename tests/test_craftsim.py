@@ -1,7 +1,7 @@
 """Comprehensive verification suite for poe2-craftsim.
 
 Verifies:
-- Exact PoE 2 (0.5.5) crafting mechanics (minimum mod-level family exemption,
+- Exact PoE 2 (1.0) crafting mechanics (minimum mod-level family exemption,
   Craft-of-Exile catalyst gain/bias curves, floor-rounded catalyst scaling,
   combined Dextral + Catalysing + Greater Exalt, Omen of Light desecrated-only
   Annul, Breach Essence 40% cap + Chaos Whittling, Fracturing 1-in-3 unrevealed).
@@ -601,6 +601,279 @@ class TestCraftSimMechanics(unittest.TestCase):
         self.assertIn("Greater Exalt Omen", out)
         self.assertIn("Optimal ilvl Sweetspot", out)
         self.assertIn("Dilution traps avoided", out)
+
+    def test_poe2_1_0_flux_swap_and_guards(self):
+        """Blazing/Void Flux preserve relative tier, pay flux cost, and respect fractured & duplicate guards."""
+        import random
+        from poe2_craftsim import Crafter, Item, Mod, Pool
+
+        pool = Pool(load_json(os.path.join(ROOT, "data", "ring_pool.json")))
+        prices = {"Blazing Flux": 10.5, "Void Flux": 17.3, "Exalted Orb": 1.0}
+        crafter = Crafter({"start": {"base": "Prismatic Ring", "ilvl": 82}}, pool, None, prices, rng=random.Random(42))
+
+        # 1. Cold Res T1 -> Blazing Flux -> Fire Res T1
+        it = Item("Prismatic Ring", 82, pool)
+        it.rarity = "rare"
+        crafter.add_specified(it, {"family": "cold_res", "tiers": [1]})
+        self.assertTrue(crafter.op_flux(it, {"name": "Blazing Flux"}))
+        self.assertIn("fire_res", it.families())
+        self.assertNotIn("cold_res", it.families())
+        self.assertEqual(it.mods[0].tier, 1)
+        self.assertAlmostEqual(it.cost, 10.5)
+
+        # 2. Fire Res T1 -> Void Flux -> Chaos Res T1
+        self.assertTrue(crafter.op_flux(it, {"name": "Void Flux"}))
+        self.assertIn("chaos_res", it.families())
+        self.assertEqual(it.mods[0].tier, 1)
+        self.assertAlmostEqual(it.cost, 27.8)
+
+        # 3. Duplicate guard: Void Flux fails if item already has chaos_res
+        crafter.add_specified(it, {"family": "ltng_res", "tiers": [2]})
+        self.assertFalse(crafter.op_flux(it, {"name": "Void Flux"}))
+
+        # 4. Fractured guard: cannot flux a fractured resist
+        it_frac = Item("Prismatic Ring", 82, pool)
+        it_frac.rarity = "rare"
+        crafter.add_specified(it_frac, {"family": "cold_res", "tiers": [1], "fractured": True})
+        self.assertFalse(crafter.op_flux(it_frac, {"name": "Blazing Flux"}))
+
+    def test_poe2_1_0_omen_stacking_sinistral_plus_greater_exalt(self):
+        """Sinistral + Greater Exaltation stack on 1 Greater Exalted Orb to add 2 min-ilvl-35 Prefixes."""
+        import random
+        from poe2_craftsim import Crafter, Item, Pool
+
+        pool = Pool(load_json(os.path.join(ROOT, "data", "ring_pool.json")))
+        prices = {
+            "Greater Exalted Orb": 4.0,
+            "Omen of Sinistral Exaltation": 5.0,
+            "Omen of Greater Exaltation": 8.0,
+        }
+        crafter = Crafter({"start": {"base": "Prismatic Ring", "ilvl": 82}}, pool, None, prices, rng=random.Random(7))
+        it = Item("Prismatic Ring", 82, pool)
+        it.rarity = "rare"
+        crafter.add_specified(it, {"family": "life", "tiers": [1]})
+        crafter.add_specified(it, {"family": "fire_res", "tiers": [1]})
+        self.assertTrue(crafter.op_greater_exalt(it, {"side": "prefix", "double": True}))
+        self.assertEqual(len(it.side("prefix")), 3)
+        self.assertEqual(len(it.side("suffix")), 1)
+        self.assertAlmostEqual(it.cost, 17.0)
+
+    def test_poe2db_slot_to_pool_adapter(self):
+        """poe2db_slot_to_pool_dict handles em-dash ranges, gem-level splitting, desecrated schema, and Essences."""
+        import random
+        from poe2_craftsim import Crafter, Item, Pool, compare_next_actions, poe2db_slot_to_pool_dict
+
+        sample = {
+            "prefix": [
+                {"family": "IncreasedLife", "tiers": [
+                    {"ilvl": 82, "weight": 1000, "str": "+(120\u2014139) to maximum Life"},
+                    {"ilvl": 64, "weight": 1000, "str": "+(100\u2014119) to maximum Life"},
+                ]},
+                {"family": "IncreaseSocketedGemLevel", "tiers": [
+                    {"ilvl": 75, "weight": 50, "str": "+3 to Level of all Minion Skills"},
+                    {"ilvl": 45, "weight": 150, "str": "+2 to Level of all Minion Skills"},
+                    {"ilvl": 75, "weight": 50, "str": "+3 to Level of all Spell Skills"},
+                    {"ilvl": 45, "weight": 150, "str": "+2 to Level of all Spell Skills"},
+                ]},
+            ],
+            "suffix": [
+                {"family": "FireResistance", "tiers": [
+                    {"ilvl": 82, "weight": 1000, "str": "+(41\u201445)% to Fire Resistance"},
+                ]},
+                {"family": "ChaosResistance", "tiers": [
+                    {"ilvl": 81, "weight": 500, "str": "+(20\u201423)% to Chaos Resistance"},
+                ]},
+            ],
+            "desecrated_prefix": [
+                {"family": "DesecratedLife", "ilvl": 65, "weight": 1000, "str": "+(50\u201465) to maximum Life"},
+            ],
+            "desecrated_suffix": [
+                {"family": "DesecratedHybridRes", "ilvl": 65, "weight": 1000, "str": "+(13\u201417)% to Fire and Chaos Resistances"},
+            ],
+            "essence": [
+                {"gen": "prefix", "name": "Greater Essence of the Body", "str": "+(100\u2014119) to maximum Life", "ilvl": 65},
+                {"gen": "suffix", "name": "Greater Essence of Ruin", "str": "+(16\u201419)% to Chaos Resistance", "ilvl": 65},
+                {"gen": "suffix", "name": "Perfect Essence of Ruin", "str": "+(20\u201423)% to Chaos Resistance", "ilvl": 75},
+            ],
+        }
+        pool = Pool(poe2db_slot_to_pool_dict(sample, "Amulet"))
+        # 1. Em-dash range preserved (lo < hi, not collapsed to lo == hi)
+        _, life_fam = pool.find_family("life")
+        self.assertEqual(life_fam["tiers"][0][2:4], [120, 139])
+        # 2. IncreaseSocketedGemLevel cleanly split into separate canonical families
+        self.assertEqual(pool.find_family("gem_level_minion")[0], "prefix")
+        self.assertEqual(pool.find_family("gem_level_spell")[0], "prefix")
+        self.assertEqual(len(pool.find_family("gem_level_minion")[1]["tiers"]), 2)
+        # 3. Essences resolve canonical family and Greater does NOT set crafted=True
+        self.assertEqual(pool.essences["Greater Essence of the Body"]["family"], "life")
+        self.assertFalse(pool.essences["Greater Essence of the Body"]["crafted"])
+        self.assertTrue(pool.essences["Perfect Essence of Ruin"]["replaces"])
+        self.assertTrue(pool.essences["Perfect Essence of Ruin"]["crafted"])
+        # 4. compare_next_actions & op_desecrate work end-to-end without AttributeError
+        it = Item("Solar Amulet", 82, pool)
+        it.rarity = "rare"
+        rows = compare_next_actions(it, ["chaos_res"], 1, {"Exalted Orb": 1.0, "Preserved Collarbone": 20.0}, side="suffix")
+        self.assertTrue(len(rows) > 0)
+        crafter = Crafter({"start": {"base": "Solar Amulet", "ilvl": 82}}, pool, None, {"Preserved Collarbone": 20.0}, rng=random.Random(1))
+        self.assertTrue(crafter.op_desecrate(it, {"side": "suffix", "bone": "Preserved Collarbone"}))
+
+    def test_poe2_1_0_flux_edge_cases_and_expedition_prices(self):
+        """op_flux blocks corrupted items, respects ilvl cap, and maps tier=0 Essence resists by value (no free T1)."""
+        import random
+        from poe2_craftsim import Crafter, Item, Mod, Pool, parse_item_text
+        from poe2_craftsim.prices import CRAFT_TYPES
+
+        self.assertIn("Expedition", CRAFT_TYPES)
+        self.assertIn("Forgemarks", CRAFT_TYPES)
+
+        pool = Pool(load_json(os.path.join(ROOT, "data", "ring_pool.json")))
+        prices = {"Void Flux": 17.3}
+        crafter = Crafter({"start": {"base": "Prismatic Ring", "ilvl": 82}}, pool, None, prices, rng=random.Random(9))
+
+        # 1. Corrupted item parsed from clipboard text preserves explicit mods AND cannot be Fluxed
+        corr = parse_item_text(
+            "Rarity: Rare\nBrick Band\nPrismatic Ring\n--------\nItem Level: 82\n--------\n+42% to Fire Resistance\n--------\nCorrupted\n",
+            pool,
+        )
+        self.assertTrue(corr.corrupted)
+        self.assertEqual(len(corr.mods), 1)
+        self.assertEqual(corr.mods[0].family, "fire_res")
+        self.assertFalse(crafter.op_flux(corr, {"name": "Void Flux"}))
+
+        # 2. Low-value tier=0 Essence Cold Res (+13%) must NOT upgrade to T1 Chaos Res!
+        it_ess = Item("Prismatic Ring", 82, pool)
+        it_ess.rarity = "rare"
+        it_ess.mods.append(Mod("cold_res", "suffix", 0, 1, 13, "+#% to Cold Resistance", ["cold", "resistance"], crafted=False))
+        self.assertTrue(crafter.op_flux(it_ess, {"name": "Void Flux"}))
+        chaos_mod = it_ess.mods[0]
+        self.assertEqual(chaos_mod.family, "chaos_res")
+        self.assertGreater(chaos_mod.tier, 2)
+
+        # 3. ilvl 50 item must NOT receive a Chaos Res tier requiring ilvl > 50
+        it_low = Item("Prismatic Ring", 50, pool)
+        it_low.rarity = "rare"
+        crafter.add_specified(it_low, {"family": "fire_res", "tiers": [4]})
+        self.assertTrue(crafter.op_flux(it_low, {"name": "Void Flux"}))
+        self.assertLessEqual(it_low.mods[0].ilvl, 50)
+
+    def test_parse_item_text_multi_slot_and_alt_copy(self):
+        """parse_item_text recognizes Minion/ES/MS/Spirit/Intelligence mods and ignores Minion resists & Alt-copy implicits."""
+        from poe2_craftsim import Pool, parse_item_text, poe2db_slot_to_pool_dict
+
+        slot_data = {
+            "prefix": [
+                {"family": "LocalIncreasedEnergyShield", "tiers": [{"ilvl": 74, "str": "+(61—73) to maximum Energy Shield", "weight": 1000}]},
+                {"family": "MovementVelocity", "tiers": [{"ilvl": 82, "str": "35% increased Movement Speed", "weight": 500}]},
+            ],
+            "suffix": [
+                {"family": "IncreaseSocketedGemLevel", "tiers": [{"ilvl": 41, "str": "+2 to Level of all Minion Skills", "weight": 250}]},
+                {"family": "Intelligence", "tiers": [{"ilvl": 74, "str": "+(34—36) to Intelligence", "weight": 1000}]},
+                {"family": "FireResistance", "tiers": [{"ilvl": 74, "str": "+(41—45)% to Fire Resistance", "weight": 1000}]},
+            ],
+        }
+        pool = Pool(poe2db_slot_to_pool_dict(slot_data, "Helmet (INT)"))
+        txt = (
+            "Item Class: Helmets\n"
+            "Rarity: Rare\n"
+            "Dread Crown\n"
+            "Ancestral Tiara\n"
+            "--------\n"
+            "Item Level: 82\n"
+            "--------\n"
+            "{ Implicit Modifier — Fire }\n"
+            "+20(15-25)% to Fire Resistance\n"
+            "--------\n"
+            "{ Prefix Modifier \"Scintillating\" (Tier: 1) }\n"
+            "+68(61-73) to maximum Energy Shield\n"
+            "{ Suffix Modifier \"of the Necromancer\" (Tier: 1) }\n"
+            "+2(2-2) to Level of all Minion Skills\n"
+            "{ Suffix Modifier \"of the Genius\" (Tier: 1) }\n"
+            "+35(34-36) to Intelligence\n"
+            "Minions have +30% to Fire Resistance\n"
+        )
+        it = parse_item_text(txt, pool, default_base="Helmet (INT)", default_ilvl=82)
+        fams = {m.family for m in it.mods}
+        self.assertIn("flat_es", fams)
+        self.assertIn("gem_level_minion", fams)
+        self.assertIn("intelligence", fams)
+        self.assertNotIn("fire_res", fams)
+
+    def test_exact_desecrate_zero_hit_and_slot_rules_and_alt_flags(self):
+        """exact_desecrate_hit_prob returns exact 0.0 (no float residue); compare_next_actions enforces 1.0 slot Catalyst/Bone rules; Alt-copy propagates Fractured/Crafted."""
+        from poe2_craftsim import (
+            Item,
+            Pool,
+            compare_next_actions,
+            exact_desecrate_hit_prob,
+            parse_item_text,
+            poe2db_slot_to_pool_dict,
+        )
+
+        # 1. Exact 0.0 when no hit family exists (never 2.55e-15 floating-point residue!)
+        entries = [{"family": f"junk_{i}", "weight": 1000.0, "tier": 1} for i in range(12)]
+        self.assertEqual(exact_desecrate_hit_prob(entries, lambda e: e["family"] == "missing", k=3, echoes=1), 0.0)
+
+        # 2. Slot-aware rules: Armour/Focus/Boots/Belt never suggest Catalysts; Armour uses Rib (not Collarbone)
+        armour_slot = {
+            "prefix": [
+                {"family": "LocalIncreasedEnergyShield", "tiers": [{"ilvl": 74, "str": "+(61—73) to maximum Energy Shield", "weight": 1000}]},
+                {"family": "LocalIncreasedEnergyShieldPercent", "tiers": [{"ilvl": 74, "str": "(70—90)% increased Energy Shield", "weight": 1000}]},
+                {"family": "BaseLocalDefencesAndMana", "tiers": [{"ilvl": 74, "str": "(25—35)% increased Energy Shield +(20—30) to maximum Mana", "weight": 1000}]},
+                {"family": "IncreasedMana", "tiers": [{"ilvl": 74, "str": "+(50—70) to maximum Mana", "weight": 1000}]},
+                {"family": "MovementVelocity", "tiers": [{"ilvl": 82, "str": "35% increased Movement Speed", "weight": 500}]},
+            ],
+            "suffix": [
+                {"family": "IncreaseSocketedGemLevel", "tiers": [{"ilvl": 41, "str": "+2 to Level of all Minion Skills", "weight": 250}]},
+                {"family": "FireResistance", "tiers": [{"ilvl": 74, "str": "+(41—45)% to Fire Resistance", "weight": 1000}]},
+            ],
+        }
+        pool = Pool(poe2db_slot_to_pool_dict(armour_slot, "Helmet (INT)"))
+        prices = {"Exalted Orb": 1.0, "Preserved Rib": 17.0, "Ancient Rib": 99.0, "Preserved Collarbone": 35.0}
+
+        # Below-unlock ilvl=1 returns 0 actions (no trillion-Div ghost Desecration rows)
+        it_low = Item("Helmet (INT)", 1, pool)
+        it_low.rarity = "rare"
+        self.assertEqual(compare_next_actions(it_low, ["gem_level_minion"], 1, prices, side="suffix"), [])
+
+        # Armour slot uses Rib, NEVER Collarbone, and NEVER Catalysts
+        it_boots = Item("Boots (INT)", 82, pool)
+        it_boots.rarity = "rare"
+        b_rows = compare_next_actions(it_boots, ["move_speed"], 1, prices, side="prefix")
+        self.assertTrue(len(b_rows) > 0)
+        self.assertFalse(any("Catalyst" in r["action"] for r in b_rows))
+        self.assertFalse(any("Collarbone" in r["action"] for r in b_rows))
+        self.assertTrue(any("Preserved Rib" in r["action"] for r in b_rows))
+
+        # Belt: NO Catalysts, uses Collarbone
+        it_belt = Item("Belt", 82, pool)
+        it_belt.rarity = "rare"
+        belt_rows = compare_next_actions(it_belt, ["fire_res"], 1, prices, side="suffix")
+        self.assertFalse(any("Catalyst" in r["action"] for r in belt_rows))
+        self.assertTrue(any("Preserved Collarbone" in r["action"] for r in belt_rows))
+
+        # 3. Alt+Ctrl+C propagates Fractured & Crafted headers AND collapses hybrid %ES + Mana
+        txt_alt = (
+            "Item Class: Foci\n"
+            "Rarity: Rare\n"
+            "Vortex Spire\n"
+            "Tasalian Focus\n"
+            "--------\n"
+            "Item Level: 79\n"
+            "--------\n"
+            "{ Fractured Prefix Modifier \"Scintillating\" (Tier: 1) }\n"
+            "+70(61-73) to maximum Energy Shield\n"
+            "{ Crafted Prefix Modifier \"Enhanced\" (Tier: 1) }\n"
+            "75(70-90)% increased Energy Shield\n"
+            "{ Prefix Modifier \"Hybrid\" (Tier: 1) }\n"
+            "34(25-35)% increased Energy Shield\n"
+            "+28(20-30) to maximum Mana\n"
+        )
+        parsed = parse_item_text(txt_alt, pool, default_base="Focus", default_ilvl=79)
+        by_fam = {m.family: m for m in parsed.mods}
+        self.assertTrue(by_fam["flat_es"].fractured)
+        self.assertTrue(by_fam["inc_es"].crafted)
+        self.assertIn("baselocaldefencesandmana", by_fam)
+        self.assertEqual(len(parsed.side("prefix")), 3)
 
 
 if __name__ == "__main__":
