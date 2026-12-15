@@ -656,58 +656,66 @@ class Valuer:
 
 # --- In-game Ctrl+C item parser ----------------------------------------------
 _MOD_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("minion_life", re.compile(r"Minions have\s+(\d+)%\s+increased maximum Life", re.I)),
+    ("minion_command_damage", re.compile(r"Minions deal\s+(\d+)%\s+increased Damage with Command Skills", re.I)),
+    ("minion_damage", re.compile(r"Minions deal\s+(\d+)%\s+increased Damage\b", re.I)),
+    ("minion_melee_splash", re.compile(r"Minions'?\s+Strikes have Melee Splash", re.I)),
+    ("temp_minion_limit", re.compile(r"Temporary Minion Skills have\s+\+(\d+)\s+to Limit of Minions summoned", re.I)),
+    ("spirit_reservation_efficiency", re.compile(r"(\d+)%\s+increased Spirit Reservation Efficiency", re.I)),
     ("gem_level_minion", re.compile(r"\+(\d+)\s+to Level of all Minion Skills", re.I)),
     ("gem_level_spell", re.compile(r"\+(\d+)\s+to Level of all Spell Skills", re.I)),
     ("gem_level_melee", re.compile(r"\+(\d+)\s+to Level of all Melee Skills", re.I)),
     ("gem_level_projectile", re.compile(r"\+(\d+)\s+to Level of all Projectile Skills", re.I)),
     ("gem_level_trap", re.compile(r"\+(\d+)\s+to Level of all Trap Skills", re.I)),
-    ("move_speed", re.compile(r"(\d+)%\s+increased Movement Speed", re.I)),
-    ("spirit", re.compile(r"\+(\d+)\s+to Spirit", re.I)),
-    ("flat_es", re.compile(r"\+(\d+)\s+to maximum Energy Shield", re.I)),
-    ("energyshieldpercent", re.compile(r"(\d+)%\s+increased maximum Energy Shield", re.I)),
-    ("inc_es", re.compile(r"(\d+)%\s+increased Energy Shield(?!\s+Recharge)", re.I)),
-    ("energyshieldregeneration", re.compile(r"(\d+)%\s+increased Energy Shield Recharge Rate", re.I)),
-    ("life", re.compile(r"\+(\d+)\s+to maximum Life", re.I)),
-    ("maximumlifeincreasepercent", re.compile(r"(\d+)%\s+increased maximum Life", re.I)),
-    ("mana", re.compile(r"\+(\d+)\s+to maximum Mana", re.I)),
-    ("maximummanaincreasepercent", re.compile(r"(\d+)%\s+increased maximum Mana", re.I)),
-    ("evasion", re.compile(r"\+(\d+)\s+to Evasion Rating", re.I)),
-    ("accuracy", re.compile(r"\+(\d+)\s+to Accuracy Rating", re.I)),
+    ("move_speed", re.compile(r"^(\d+)%\s+increased Movement Speed", re.I)),
+    ("spirit", re.compile(r"^\+(\d+)\s+to Spirit\b", re.I)),
+    ("armour", re.compile(r"^\+(\d+)\s+to Armour\b", re.I)),
+    ("inc_armour", re.compile(r"^(\d+)%\s+increased Armour(?!\s+and)", re.I)),
+    ("flat_es", re.compile(r"^\+(\d+)\s+to maximum Energy Shield", re.I)),
+    ("energyshieldpercent", re.compile(r"^(\d+)%\s+increased maximum Energy Shield", re.I)),
+    ("inc_es", re.compile(r"^(\d+)%\s+increased Energy Shield(?!\s+Recharge)", re.I)),
+    ("energyshieldregeneration", re.compile(r"^(\d+)%\s+increased Energy Shield Recharge Rate", re.I)),
+    ("life", re.compile(r"^\+(\d+)\s+to maximum Life", re.I)),
+    ("maximumlifeincreasepercent", re.compile(r"^(\d+)%\s+increased maximum Life", re.I)),
+    ("mana", re.compile(r"^\+(\d+)\s+to maximum Mana", re.I)),
+    ("maximummanaincreasepercent", re.compile(r"^(\d+)%\s+increased maximum Mana", re.I)),
+    ("evasion", re.compile(r"^\+(\d+)\s+to Evasion Rating", re.I)),
+    ("accuracy", re.compile(r"^\+(\d+)\s+to Accuracy Rating", re.I)),
     ("phys_att", re.compile(r"Adds\s+(\d+)\s+to\s+(\d+)\s+Physical Damage to Attacks", re.I)),
     ("fire_att", re.compile(r"Adds\s+(\d+)\s+to\s+(\d+)\s+Fire Damage to Attacks", re.I)),
     ("cold_att", re.compile(r"Adds\s+(\d+)\s+to\s+(\d+)\s+Cold Damage to Attacks", re.I)),
     ("ltng_att", re.compile(r"Adds\s+(\d+)\s+to\s+(\d+)\s+Lightning Damage to Attacks", re.I)),
-    ("all_res", re.compile(r"\+(\d+)%\s+to all Elemental Resistances", re.I)),
-    ("hyb_fire_chaos", re.compile(r"\+(\d+)%\s+to Fire and Chaos Resistances", re.I)),
-    ("hyb_cold_chaos", re.compile(r"\+(\d+)%\s+to Cold and Chaos Resistances", re.I)),
-    ("hyb_ltng_chaos", re.compile(r"\+(\d+)%\s+to Lightning and Chaos Resistances", re.I)),
+    ("all_res", re.compile(r"^\+(\d+)%\s+to all Elemental Resistances", re.I)),
+    ("hyb_fire_chaos", re.compile(r"^\+(\d+)%\s+to Fire and Chaos Resistances", re.I)),
+    ("hyb_cold_chaos", re.compile(r"^\+(\d+)%\s+to Cold and Chaos Resistances", re.I)),
+    ("hyb_ltng_chaos", re.compile(r"^\+(\d+)%\s+to Lightning and Chaos Resistances", re.I)),
     ("fire_res", re.compile(r"^\+(\d+)%\s+to Fire Resistance", re.I)),
     ("cold_res", re.compile(r"^\+(\d+)%\s+to Cold Resistance", re.I)),
     ("ltng_res", re.compile(r"^\+(\d+)%\s+to Lightning Resistance", re.I)),
     ("chaos_res", re.compile(r"^\+(\d+)%\s+to Chaos Resistance", re.I)),
-    ("rarity_s", re.compile(r"(\d+)%\s+increased Rarity of Items found", re.I)),
-    ("attack_speed", re.compile(r"(\d+)%\s+increased Attack Speed", re.I)),
-    ("skill_speed", re.compile(r"(\d+)%\s+increased Skill Speed", re.I)),
-    ("cast_speed", re.compile(r"(\d+)%\s+increased Cast Speed", re.I)),
-    ("spelldamage", re.compile(r"(\d+)%\s+increased Spell Damage", re.I)),
-    ("spellcriticalstrikechanceincrease", re.compile(r"(\d+)%\s+increased Critical Spell Chance", re.I)),
-    ("criticalstrikechanceincrease", re.compile(r"(\d+)%\s+increased Critical Hit Chance", re.I)),
-    ("criticalstrikemultiplier", re.compile(r"\+(\d+)%\s+to Critical Damage Bonus", re.I)),
-    ("str", re.compile(r"\+(\d+)\s+to Strength(?!\s+and)", re.I)),
-    ("dex", re.compile(r"\+(\d+)\s+to Dexterity(?!\s+and)", re.I)),
-    ("int", re.compile(r"\+(\d+)\s+to Intelligence", re.I)),
-    ("all_attr", re.compile(r"\+(\d+)\s+to all Attributes", re.I)),
-    ("fire_pct", re.compile(r"(\d+)%\s+increased Fire Damage", re.I)),
-    ("cold_pct", re.compile(r"(\d+)%\s+increased Cold Damage", re.I)),
-    ("ltng_pct", re.compile(r"(\d+)%\s+increased Lightning Damage", re.I)),
-    ("chaos_pct", re.compile(r"(\d+)%\s+increased Chaos Damage", re.I)),
+    ("rarity_s", re.compile(r"^(\d+)%\s+increased Rarity of Items found", re.I)),
+    ("attack_speed", re.compile(r"^(\d+)%\s+increased Attack Speed", re.I)),
+    ("skill_speed", re.compile(r"^(\d+)%\s+increased Skill Speed", re.I)),
+    ("cast_speed", re.compile(r"^(\d+)%\s+increased Cast Speed", re.I)),
+    ("spelldamage", re.compile(r"^(\d+)%\s+increased Spell Damage", re.I)),
+    ("spellcriticalstrikechanceincrease", re.compile(r"^(\d+)%\s+increased Critical Spell Chance", re.I)),
+    ("criticalstrikechanceincrease", re.compile(r"^(\d+)%\s+increased Critical Hit Chance", re.I)),
+    ("criticalstrikemultiplier", re.compile(r"^\+(\d+)%\s+to Critical Damage Bonus", re.I)),
+    ("str", re.compile(r"^\+(\d+)\s+to Strength(?!\s+and)", re.I)),
+    ("dex", re.compile(r"^\+(\d+)\s+to Dexterity(?!\s+and)", re.I)),
+    ("int", re.compile(r"^\+(\d+)\s+to Intelligence", re.I)),
+    ("all_attr", re.compile(r"^\+(\d+)\s+to all Attributes", re.I)),
+    ("fire_pct", re.compile(r"^(\d+)%\s+increased Fire Damage", re.I)),
+    ("cold_pct", re.compile(r"^(\d+)%\s+increased Cold Damage", re.I)),
+    ("ltng_pct", re.compile(r"^(\d+)%\s+increased Lightning Damage", re.I)),
+    ("chaos_pct", re.compile(r"^(\d+)%\s+increased Chaos Damage", re.I)),
     ("life_regen", re.compile(r"(\d+(?:\.\d+)?)\s+Life Regeneration", re.I)),
-    ("mana_regen", re.compile(r"(\d+)%\s+increased Mana Regeneration", re.I)),
+    ("mana_regen", re.compile(r"^(\d+)%\s+increased Mana Regeneration", re.I)),
     ("life_leech", re.compile(r"Leech\s+(\d+(?:\.\d+)?)%.*as Life", re.I)),
     ("mana_leech", re.compile(r"Leech\s+(\d+(?:\.\d+)?)%.*as Mana", re.I)),
     ("life_kill", re.compile(r"Gain\s+(\d+)\s+Life per Enemy Killed", re.I)),
     ("mana_kill", re.compile(r"Gain\s+(\d+)\s+Mana per Enemy Killed", re.I)),
-    ("light_radius", re.compile(r"(\d+)%\s+increased Light Radius", re.I)),
+    ("light_radius", re.compile(r"^(\d+)%\s+increased Light Radius", re.I)),
 ]
 
 _FAMILY_ALIASES: dict[str, tuple[str, ...]] = {
@@ -715,6 +723,14 @@ _FAMILY_ALIASES: dict[str, tuple[str, ...]] = {
     "dex": ("dexterity",),
     "int": ("intelligence",),
     "all_attr": ("allattributes",),
+    "armour": ("localincreasedphysicaldamagereductionrating", "localincreasedarmour", "increasedarmour"),
+    "inc_armour": ("localincreasedphysicaldamagereductionratingpercent", "localincreasedarmourpercent"),
+    "minion_life": ("minionlife", "minionmaximumlife"),
+    "minion_command_damage": ("minioncommandskilldamage", "miniondamagecommandskills"),
+    "minion_damage": ("miniondamage",),
+    "minion_melee_splash": ("minionmeleesplash", "minionsstrikeshavemeleesplash"),
+    "temp_minion_limit": ("temporaryminionlimit", "minionlimit"),
+    "spirit_reservation_efficiency": ("spiritreservationefficiency", "minionreservationefficiency", "reservationefficiency"),
     "attack_speed": ("increasedattackspeed",),
     "accuracy": ("increasedaccuracy",),
     "evasion": ("increasedevasionrating",),
@@ -734,6 +750,60 @@ _FAMILY_ALIASES: dict[str, tuple[str, ...]] = {
     "mana_kill": ("managainedfromenemydeath",),
 }
 
+_METADATA_BLOCK_PREFIXES: tuple[str, ...] = (
+    "item class:",
+    "rarity:",
+    "requirements:",
+    "requires:",
+    "requires ",
+    "item level:",
+    "sockets:",
+    "quality:",
+    "quality (",
+    "note:",
+    "place into ",
+    "right click ",
+    "armour:",
+    "energy shield:",
+    "evasion rating:",
+    "block chance:",
+    "physical damage:",
+    "elemental damage:",
+    "chaos damage:",
+    "critical hit chance:",
+    "attacks per second:",
+    "weapon range:",
+    "spirit:",
+)
+
+_FOOTER_BLOCKS: set[str] = {
+    "corrupted",
+    "mirrored",
+    "unidentified",
+    "split",
+    "synthesised item",
+}
+
+_UNSCALABLE_RE = re.compile(r"\s*[\u2012\u2013\u2014\u2015-]\s*unscalable\s+value\s*$", re.I)
+
+_DEFAULT_SUFFIX_FAMILIES: set[str] = {
+    "rarity_s",
+    "attack_speed",
+    "skill_speed",
+    "cast_speed",
+    "gem_level_minion",
+    "spirit_reservation_efficiency",
+    "fire_res",
+    "cold_res",
+    "ltng_res",
+    "chaos_res",
+    "all_res",
+    "str",
+    "dex",
+    "int",
+    "all_attr",
+}
+
 
 def _resolve_pool_family(pool: Pool, fam_name: str) -> str:
     if fam_name in pool._by_family:
@@ -744,7 +814,12 @@ def _resolve_pool_family(pool: Pool, fam_name: str) -> str:
     return fam_name
 
 
-def _infer_tier(pool: Pool, fam_name: str, val: int) -> tuple[str, str, int, int, int, int, str, list[str]]:
+def _infer_tier(
+    pool: Pool,
+    fam_name: str,
+    val: int,
+    hint_side: str | None = None,
+) -> tuple[str, str, int, int, int, int, str, list[str]]:
     resolved = _resolve_pool_family(pool, fam_name)
     if resolved in pool._by_family:
         side, fam = pool.find_family(resolved)
@@ -756,12 +831,15 @@ def _infer_tier(pool: Pool, fam_name: str, val: int) -> tuple[str, str, int, int
             if abs((t[2] + t[3]) / 2 - val) < abs((best[2] + best[3]) / 2 - val):
                 best = t
         return resolved, side, best[0], best[1], best[2], best[3], fam["text"], fam.get("tags", [])
-    side = "suffix" if fam_name in ("attack_speed", "skill_speed", "gem_level_minion") or fam_name.startswith("hyb_") else "prefix"
+    if hint_side in ("prefix", "suffix"):
+        side = hint_side
+    else:
+        side = "suffix" if fam_name in _DEFAULT_SUFFIX_FAMILIES or fam_name.startswith("hyb_") else "prefix"
     return resolved, side, 1, 65, val, val, f"{resolved} #", list(pool.family_tags(resolved))
 
 
 def parse_item_text(text: str, pool: Pool, default_base: str = "Gold Ring", default_ilvl: int = 82) -> Item:
-    """Parse either full PoE 2 Ctrl+C clipboard text or semicolon-separated mods."""
+    """Parse either full PoE 2 Ctrl+C / Alt+Ctrl+C clipboard text, PoB text, or semicolon-separated mods."""
     lines = [ln.strip() for ln in re.split(r"[\r\n;]+", text) if ln.strip()]
     base = default_base
     ilvl = default_ilvl
@@ -801,59 +879,77 @@ def parse_item_text(text: str, pool: Pool, default_base: str = "Gold Ring", defa
     it.quality = quality
     it.quality_tag = quality_tag
 
-    # Skip implicits when full clipboard blocks are present (sections separated by --------)
-    mod_lines = lines
+    # Parse ALL explicit/desecrated/crafted/fractured mod blocks when -------- separators are present,
+    # skipping metadata, property, footer, and implicit/rune/enchant sections without dropping earlier mod blocks.
+    mod_blocks: list[list[str]]
     if "--------" in text:
         blocks = [b.strip() for b in text.split("--------") if b.strip()]
-        # Explicit mods are normally in the last block containing +/- stat lines;
-        # exclude header/metadata/implicit/footer blocks (Corrupted, Mirrored, Unidentified, Note:, etc.).
-        candidate_blocks = [
-            b for b in blocks
-            if not b.startswith(("Item Class:", "Rarity:", "Requirements:", "Requires:", "Item Level:", "Sockets:", "Quality:", "Note:", "Place into ", "Right click ", "{ Implicit Modifier", "{ Rune Modifier", "{ Enchant Modifier"))
-            and b.strip().lower() not in ("corrupted", "mirrored", "unidentified")
-            and "(implicit)" not in b.lower()
-            and "(rune)" not in b.lower()
-            and "(enchant)" not in b.lower()
-        ]
-        if candidate_blocks:
-            mod_lines = [ln.strip() for ln in candidate_blocks[-1].splitlines() if ln.strip()]
+        mod_blocks = []
+        for b in blocks:
+            low_b = b.lower()
+            if low_b.startswith(_METADATA_BLOCK_PREFIXES) or low_b in _FOOTER_BLOCKS:
+                continue
+            mod_blocks.append([ln.strip() for ln in b.splitlines() if ln.strip()])
+    else:
+        mod_blocks = [lines]
 
-    skip_header = False
-    hdr_fractured = False
-    hdr_desecrated = False
-    hdr_crafted = False
-    for ln in mod_lines:
-        if ln.startswith("{") and ln.endswith("}"):
-            low_h = ln.lower()
-            skip_header = any(k in low_h for k in ("implicit", "rune", "enchant"))
-            hdr_fractured = "fractured" in low_h
-            hdr_desecrated = "desecrated" in low_h
-            hdr_crafted = "crafted" in low_h
-            continue
-        low_ln = ln.lower()
-        if skip_header or "(implicit)" in low_ln or "(rune)" in low_ln or "(enchant)" in low_ln:
-            continue
-        fractured = hdr_fractured or ("(fractured)" in low_ln)
-        desecrated = hdr_desecrated or ("(desecrated)" in low_ln)
-        crafted = hdr_crafted or ("(crafted)" in low_ln)
-        clean = re.sub(r"\([^)]*\)", "", ln)
-        clean = re.sub(r"\s+", " ", clean).strip()
-        for fam_name, pat in _MOD_PATTERNS:
-            m = pat.search(clean)
-            if m:
-                if len(m.groups()) == 2:
-                    val = int(round((float(m.group(1)) + float(m.group(2))) / 2.0))
+    for block_lines in mod_blocks:
+        skip_header = False
+        hdr_fractured = False
+        hdr_desecrated = False
+        hdr_crafted = False
+        hdr_side: str | None = None
+        for ln in block_lines:
+            if ln.startswith("{") and ln.endswith("}") and "}" not in ln[1:-1]:
+                low_h = ln.lower()
+                skip_header = any(k in low_h for k in ("implicit", "rune", "enchant"))
+                hdr_fractured = "fractured" in low_h
+                hdr_desecrated = "desecrated" in low_h
+                hdr_crafted = "crafted" in low_h
+                if "prefix" in low_h:
+                    hdr_side = "prefix"
+                elif "suffix" in low_h:
+                    hdr_side = "suffix"
                 else:
-                    val = int(round(float(m.group(1))))
-                # Distinguish prefix vs suffix rarity if one already exists
-                if fam_name == "rarity_s" and "rarity_s" in it.families():
-                    fam_name = "rarity_p"
-                resolved_fam, side, tier, milvl, lo, hi, mtext, tags = _infer_tier(pool, fam_name, val)
-                it.mods.append(Mod(
-                    resolved_fam, side, tier, milvl, val, mtext, tags,
-                    crafted=crafted, desecrated=desecrated, fractured=fractured, lo=lo, hi=hi,
-                ))
-                break
+                    hdr_side = None
+                continue
+            low_ln = ln.lower()
+            if skip_header or any(
+                tok in low_ln for tok in ("(implicit)", "(rune)", "(enchant)", "{implicit}", "{rune}", "{enchant}")
+            ):
+                continue
+            fractured = hdr_fractured or ("(fractured)" in low_ln) or ("{fractured}" in low_ln)
+            desecrated = hdr_desecrated or ("(desecrated)" in low_ln) or ("{desecrated}" in low_ln)
+            crafted = hdr_crafted or ("(crafted)" in low_ln) or ("{crafted}" in low_ln)
+            clean = re.sub(r"\{[^}]*\}", "", ln)
+            clean = re.sub(r"\([^)]*\)", "", clean)
+            clean = _UNSCALABLE_RE.sub("", clean)
+            clean = re.sub(r"\s+", " ", clean).strip()
+            for fam_name, pat in _MOD_PATTERNS:
+                m = pat.search(clean)
+                if m:
+                    if len(m.groups()) == 0:
+                        val = 1
+                    elif len(m.groups()) == 2:
+                        val = int(round((float(m.group(1)) + float(m.group(2))) / 2.0))
+                    else:
+                        val = int(round(float(m.group(1))))
+                    # Respect Alt-copy { Prefix/Suffix Modifier } header for dual-side mods like Rarity
+                    if fam_name in ("rarity_s", "rarity_p"):
+                        if hdr_side == "prefix":
+                            fam_name = "rarity_p"
+                        elif hdr_side == "suffix":
+                            fam_name = "rarity_s"
+                        elif "rarity_s" in it.families():
+                            fam_name = "rarity_p"
+                    resolved_fam, side, tier, milvl, lo, hi, mtext, tags = _infer_tier(
+                        pool, fam_name, val, hint_side=hdr_side
+                    )
+                    it.mods.append(Mod(
+                        resolved_fam, side, tier, milvl, val, mtext, tags,
+                        crafted=crafted, desecrated=desecrated, fractured=fractured, lo=lo, hi=hi,
+                    ))
+                    break
 
     # Collapse PoE2 two-line hybrid ES + Mana / ES + Life modifiers when a second `inc_es` line
     # accompanies a `mana` or `life` line (e.g., Focus/Helmet `(21-42)% inc ES` + `+(17-39) Mana`).

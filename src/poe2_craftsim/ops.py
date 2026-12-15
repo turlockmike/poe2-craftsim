@@ -523,11 +523,11 @@ class Crafter:
             open_sides = [s for s in ("prefix", "suffix") if it.open_side(s)]
             side = self._r().choice(open_sides) if open_sides else self._r().choice(["prefix", "suffix"])
 
-        # Handle full side (bone removes a random non-fractured mod on that side if allow_full)
+        # Handle full side (bone removes a random non-fractured, revealed mod on that side if allow_full)
         if not it.open_side(side):
             if not st.get("allow_full", False):
                 return False
-            rem_pool = [m for m in it.mods if not m.fractured and m.side == side]
+            rem_pool = [m for m in it.mods if not m.fractured and not m.unrevealed and m.side == side]
             if not rem_pool:
                 return False
             it.remove(self._r().choice(rem_pool))
@@ -889,6 +889,7 @@ class Crafter:
             m for m in it.mods
             if m.side == "suffix"
             and not m.fractured
+            and not m.unrevealed
             and (target_fams is None or m.family in target_fams)
             and m.family not in keep_fams
         ]

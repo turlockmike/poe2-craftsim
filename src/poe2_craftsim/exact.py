@@ -378,6 +378,30 @@ def compute_block_summary(
     }
 
 
+_ABYSSAL_LORD_OMENS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("ulaman", ("Omen of the Sovereign", "Omen of Sovereign Necromancy")),
+    ("amanamu", ("Omen of the Liege", "Omen of Liege Necromancy")),
+    ("kurgal", ("Omen of the Blackblooded", "Omen of Blackblooded Necromancy")),
+)
+
+
+def _lookup_price(prices: dict[str, float], names: tuple[str, ...], default: float) -> float:
+    for nm in names:
+        if nm in prices:
+            return float(prices[nm])
+    return float(default)
+
+
+def _best_tier(fam: dict[str, Any]) -> list[Any]:
+    """Return the best (lowest tier number, tie-broken by highest ilvl) tier row."""
+    return min(fam["tiers"], key=lambda t: (t[0], -t[1]))
+
+
+def _worst_tier(fam: dict[str, Any]) -> list[Any]:
+    """Return the worst (highest tier number, tie-broken by lowest ilvl) tier row."""
+    return max(fam["tiers"], key=lambda t: (t[0], -t[1]))
+
+
 def _slot_craft_rules(base_name: str) -> tuple[bool, str, str, bool]:
     """Infer PoE2 1.0 `(allow_catalysts, preserved_bone, ancient_bone, allow_lord_omens)` from item base/slot.
 
@@ -640,11 +664,8 @@ def compare_next_actions(
             # Faction omens if any target is a Lich mod (Jewellery & Weapons only in PoE2 1.0)
             if not allow_lord_omens:
                 continue
-            for poolname, omen_name in (
-                ("ulaman", "Omen of Sovereign Necromancy"),
-                ("amanamu", "Omen of Liege Necromancy"),
-                ("kurgal", "Omen of Blackblooded Necromancy"),
-            ):
+            bone_short = preserved_bone.split()[-1]
+            for poolname, omen_names in _ABYSSAL_LORD_OMENS:
                 entries = item.desecrated_candidates(
                     side=s, poolname=poolname, include_normal=False, blocked_families=bset
                 )
@@ -656,6 +677,7 @@ def compare_next_actions(
                     if bset is not None
                     else None
                 )
+                lord_omen_cost = _lookup_price(prices, omen_names, 1.5)
                 for echoes in (0, 1):
                     p = exact_desecrate_hit_prob(entries, _is_hit, k=3, echoes=echoes)
                     p_unblk = (
@@ -664,9 +686,9 @@ def compare_next_actions(
                         else None
                     )
                     echo_cost = (1.0 - p0) * float(prices.get("Omen of Abyssal Echoes", 110.0)) if echoes else 0.0
-                    cost = float(prices.get("Preserved Collarbone", 195.0)) + omen_cost + float(prices.get(omen_name, 1.5)) + echo_cost
+                    cost = float(prices.get(preserved_bone, 195.0)) + omen_cost + lord_omen_cost + echo_cost
                     results.append(_make_row(
-                        f"Collarbone + {poolname.title()} Omen ({s}){label_side}" + (" + Echoes" if echoes else ""),
+                        f"{bone_short} + {poolname.title()} Omen ({s}){label_side}" + (" + Echoes" if echoes else ""),
                         p,
                         cost,
                         [],
@@ -899,7 +921,7 @@ def _make_representative_item(
             used.add(fam_name)
             try:
                 side, fam = pool.find_family(fam_name)
-                t = fam["tiers"][-1]
+                t = _best_tier(fam)
                 it.mods.append(Mod(fam_name, side, t[0], t[1], t[3], fam["text"], fam.get("tags", []),
                                    desecrated=(desec_state == 2 and i == len(targets) - 1)))
             except KeyError:
@@ -916,7 +938,7 @@ def _make_representative_item(
             if fn in used or any(fn in tm.families for tm in targets):
                 continue
             used.add(fn)
-            t = fam["tiers"][0]
+            t = _worst_tier(fam)
             it.mods.append(Mod(fn, side_name, t[0], t[1], t[2], fam["text"], fam.get("tags", []),
                                desecrated=(desec_state == 1 and added == count - 1)))
             added += 1
@@ -988,7 +1010,9 @@ def solve_mdp(
         int(spec.get("start_desec", 0)),
     )
 
-    allow_catalysts = bool(spec.get("allow_catalysts", True))
+    slot_allow_cat, preserved_bone, _ancient_bone, _allow_lord_omens = _slot_craft_rules(base)
+    bone_short = preserved_bone.split()[-1]
+    allow_catalysts = bool(spec.get("allow_catalysts", True)) and slot_allow_cat
     allow_desecrate = bool(spec.get("allow_desecrate", True))
     allow_annul = bool(spec.get("allow_annul", True))
     allow_light = bool(spec.get("allow_omen_of_light", True))
@@ -1214,9 +1238,9 @@ def solve_mdp(
                             )
                             trans.append((nxt_miss, 1.0 - p_hit))
                         echo_cost = (1.0 - p0) * float(prices.get("Omen of Abyssal Echoes", 110.0)) if echoes else 0.0
-                        cost = float(prices.get("Preserved Collarbone", 195.0)) + omen_cost + echo_cost
+                        cost = float(prices.get(preserved_bone, 195.0)) + omen_cost + echo_cost
                         actions.append((
-                            f"Collarbone ({s}){s_lbl}" + (" + Echoes" if echoes else ""),
+                            f"{bone_short} ({s}){s_lbl}" + (" + Echoes" if echoes else ""),
                             cost,
                             trans,
                         ))

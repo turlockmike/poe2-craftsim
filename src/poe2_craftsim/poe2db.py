@@ -7,8 +7,8 @@ from typing import Any
 
 from .model import Pool
 
-_RANGE_RE = re.compile(r"\((\d+(?:\.\d+)?)[\u2012\u2013\u2014\u2015-](\d+(?:\.\d+)?)\)")
-_SINGLE_RE = re.compile(r"[+-]?(\d+(?:\.\d+)?)")
+_RANGE_RE = re.compile(r"\(([+-]?\d+(?:\.\d+)?)[\u2012\u2013\u2014\u2015-]([+-]?\d+(?:\.\d+)?)\)")
+_SINGLE_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)")
 _GEM_LVL_RE = re.compile(r"to level of all ([a-z ]+?) skills", re.I)
 
 # Map verbose poe2db ModFamilyList keys into clean canonical family IDs used by op_flux & recipes.
@@ -163,12 +163,17 @@ def poe2db_slot_to_pool_dict(slot_data: dict[str, Any], slot_name: str = "PoE2 1
                 if cname in seen_fams:
                     cname = f"{cname}_{len(seen_fams)}"
                 seen_fams.add(cname)
-                # Highest ilvl first -> Tier 1 is highest ilvl.
-                sorted_tiers = sorted(b_tiers, key=lambda t: int(t.get("ilvl", 0)), reverse=True)
+                # Lowest ilvl first -> Tier 1 is highest ilvl at tiers[-1] (matching ring_pool.json & coe2.py).
+                sorted_tiers = sorted(
+                    b_tiers,
+                    key=lambda t: (int(t.get("ilvl", 0)), _parse_bounds(str(t.get("str", "")))[1]),
+                )
+                n_tiers = len(sorted_tiers)
                 tiers = []
-                for idx, t in enumerate(sorted_tiers, start=1):
+                for idx, t in enumerate(sorted_tiers):
+                    tier_rank = n_tiers - idx
                     lo, hi = _parse_bounds(str(t.get("str", "")))
-                    tiers.append([idx, int(t.get("ilvl", 1)), lo, hi, int(t.get("weight", 0) or 0)])
+                    tiers.append([tier_rank, int(t.get("ilvl", 1)), lo, hi, int(t.get("weight", 0) or 0)])
                 out[dst_key].append({
                     "family": cname,
                     "text": sample_text,

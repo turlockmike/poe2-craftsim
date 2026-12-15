@@ -697,9 +697,12 @@ class TestCraftSimMechanics(unittest.TestCase):
             ],
         }
         pool = Pool(poe2db_slot_to_pool_dict(sample, "Amulet"))
-        # 1. Em-dash range preserved (lo < hi, not collapsed to lo == hi)
+        # 1. Em-dash range preserved and tiers sorted ascending (tiers[-1] == T1, matching ring_pool.json & coe2.py)
         _, life_fam = pool.find_family("life")
-        self.assertEqual(life_fam["tiers"][0][2:4], [120, 139])
+        self.assertEqual(life_fam["tiers"][-1][0], 1)
+        self.assertEqual(life_fam["tiers"][-1][2:4], [120, 139])
+        self.assertEqual(life_fam["tiers"][0][0], 2)
+        self.assertEqual(life_fam["tiers"][0][2:4], [100, 119])
         # 2. IncreaseSocketedGemLevel cleanly split into separate canonical families
         self.assertEqual(pool.find_family("gem_level_minion")[0], "prefix")
         self.assertEqual(pool.find_family("gem_level_spell")[0], "prefix")
@@ -942,6 +945,373 @@ class TestCraftSimMechanics(unittest.TestCase):
         it_ok.mods.append(Mod("fire_res", "suffix", 1, 74, 42, "Fire Res", ["fire"]))
         self.assertTrue(crafter.op_bloodvial(it_ok, {"name": "Bloodvial of Eldra", "target_family": "fire_res"}))
         self.assertEqual(len([m for m in it_ok.mods if m.fractured and "bloodmark" in m.tags]), 1)
+
+    def test_tier_order_consistency_and_representative_item(self):
+        """T1 is consistently at tiers[-1] across ring_pool & poe2db pools, and _make_representative_item always picks T1 for hits and worst tier for junk regardless of input tier ordering."""
+        from poe2_craftsim import Pool, TargetMod, poe2db_slot_to_pool_dict
+        from poe2_craftsim.exact import _make_representative_item
+
+        slot = {
+            "prefix": [
+                {"family": "IncreasedLife", "tiers": [
+                    {"ilvl": 82, "weight": 1000, "str": "+(120\u2014139) to maximum Life"},
+                    {"ilvl": 46, "weight": 1000, "str": "+(80\u201499) to maximum Life"},
+                    {"ilvl": 1, "weight": 1000, "str": "+(10\u201419) to maximum Life"},
+                ]},
+                {"family": "IncreasedMana", "tiers": [
+                    {"ilvl": 74, "weight": 1000, "str": "+(100\u2014119) to maximum Mana"},
+                    {"ilvl": 1, "weight": 1000, "str": "+(10\u201419) to maximum Mana"},
+                ]},
+            ],
+            "suffix": [
+                {"family": "FireResistance", "tiers": [
+                    {"ilvl": 82, "weight": 1000, "str": "+(41\u201445)% to Fire Resistance"},
+                    {"ilvl": 1, "weight": 1000, "str": "+(6\u201411)% to Fire Resistance"},
+                ]},
+            ],
+        }
+        poe2db_pool = Pool(poe2db_slot_to_pool_dict(slot, "Ring"))
+        _, life_fam = poe2db_pool.find_family("life")
+        self.assertEqual([t[0] for t in life_fam["tiers"]], [3, 2, 1])
+        self.assertEqual(life_fam["tiers"][-1], [1, 82, 120, 139, 1000])
+
+        # Also test a deliberately descending (inverted) synthetic pool to verify _best_tier/_worst_tier order invariance
+        desc_pool = Pool({
+            "prefixes": [
+                {"family": "life", "text": "+# to maximum Life", "tags": ["life"], "tiers": [
+                    [1, 82, 120, 139, 1000],
+                    [2, 46, 80, 99, 1000],
+                    [3, 1, 10, 19, 1000],
+                ]},
+                {"family": "mana", "text": "+# to maximum Mana", "tags": ["mana"], "tiers": [
+                    [1, 74, 100, 119, 1000],
+                    [2, 1, 10, 19, 1000],
+                ]},
+            ],
+            "suffixes": [
+                {"family": "fire_res", "text": "+#% to Fire Resistance", "tags": ["fire"], "tiers": [
+                    [1, 82, 41, 45, 1000],
+                    [2, 1, 6, 11, 1000],
+                ]},
+            ],
+        })
+
+        targets = [TargetMod(label="T1 Life", side="prefix", families=("life",), max_tier=1)]
+        for pool_obj in (self.pool, poe2db_pool, desc_pool):
+            rep = _make_representative_item("Gold Ring", 82, pool_obj, targets, (2, 1, 1, 1, 0))
+            life_mod = next(m for m in rep.mods if m.family == "life")
+            self.assertEqual(life_mod.tier, 1)
+            junk_p = next(m for m in rep.mods if m.side == "prefix" and m.family != "life")
+            junk_s = next(m for m in rep.mods if m.side == "suffix")
+            _, jp_fam = pool_obj.find_family(junk_p.family)
+            _, js_fam = pool_obj.find_family(junk_s.family)
+            self.assertEqual(junk_p.tier, max(t[0] for t in jp_fam["tiers"]))
+            self.assertEqual(junk_s.tier, max(t[0] for t in js_fam["tiers"]))
+
+    def test_abyssal_lord_omen_1_0_pricing_and_slot_rules_in_mdp(self):
+        """Abyssal Lord Omens use live PoE2 1.0 names first (with legacy fallback), slot-appropriate bones in compare_next_actions & solve_mdp, and no Catalysts on non-Jewellery slots in solve_mdp."""
+        it = Item("Gold Ring", 82, self.pool)
+        it.rarity = "rare"
+
+        # 1. Live 1.0 Abyssal Lord Omen names take priority for all 3 lords (no silent fallback to 1.5 ex!)
+        live_prices = {
+            "Exalted Orb": 1.0,
+            "Preserved Collarbone": 50.0,
+            "Omen of the Sovereign": 42.0,
+            "Omen of the Liege": 33.0,
+            "Omen of the Blackblooded": 19.0,
+            "Omen of Dextral Necromancy": 3.0,
+            "Omen of Abyssal Echoes": 30.0,
+        }
+        rows_live = compare_next_actions(
+            it, ["hyb_ltng_chaos", "hyb_fire_chaos", "hyb_cold_chaos"], 0, live_prices, side="suffix"
+        )
+        ulaman_row = next(r for r in rows_live if r["action"] == "Collarbone + Ulaman Omen (suffix) + Dextral Necro")
+        amanamu_row = next(r for r in rows_live if r["action"] == "Collarbone + Amanamu Omen (suffix) + Dextral Necro")
+        kurgal_row = next(r for r in rows_live if r["action"] == "Collarbone + Kurgal Omen (suffix) + Dextral Necro")
+        self.assertAlmostEqual(ulaman_row["cost_ex"], 50.0 + 3.0 + 42.0, places=6)
+        self.assertAlmostEqual(amanamu_row["cost_ex"], 50.0 + 3.0 + 33.0, places=6)
+        self.assertAlmostEqual(kurgal_row["cost_ex"], 50.0 + 3.0 + 19.0, places=6)
+
+        # 2. Both 1.0 and legacy present -> 1.0 name wins
+        both_prices = dict(live_prices)
+        both_prices["Omen of Sovereign Necromancy"] = 999.0
+        rows_both = compare_next_actions(it, ["hyb_ltng_chaos"], 0, both_prices, side="suffix")
+        ulaman_both = next(r for r in rows_both if r["action"] == "Collarbone + Ulaman Omen (suffix) + Dextral Necro")
+        self.assertAlmostEqual(ulaman_both["cost_ex"], 50.0 + 3.0 + 42.0, places=6)
+
+        # 3. Legacy fallback works when 1.0 name is absent
+        legacy_prices = {
+            "Exalted Orb": 1.0,
+            "Preserved Collarbone": 50.0,
+            "Omen of Sovereign Necromancy": 27.0,
+            "Omen of Dextral Necromancy": 3.0,
+        }
+        rows_legacy = compare_next_actions(it, ["hyb_ltng_chaos"], 0, legacy_prices, side="suffix")
+        ulaman_leg = next(r for r in rows_legacy if r["action"] == "Collarbone + Ulaman Omen (suffix) + Dextral Necro")
+        self.assertAlmostEqual(ulaman_leg["cost_ex"], 50.0 + 3.0 + 27.0, places=6)
+
+        # 4. Weapon slot uses Preserved Jawbone (not hardcoded Collarbone) for faction omens
+        wep_pool = Pool({
+            "prefixes": [{"family": "phys_att", "text": "Adds #", "tags": ["physical"], "tiers": [[1, 70, 10, 20, 1000]]}],
+            "suffixes": [{"family": "fire_res", "text": "+#% Fire", "tags": ["fire"], "tiers": [[1, 70, 30, 40, 1000]]}],
+            "desecrated": {"ulaman": {"prefix": [], "suffix": [["hyb_fire_chaos", "+#% Fire/Chaos", 12, 16]]}},
+            "bases": {"Omen Sceptre": {"max_quality": 20}},
+        })
+        wep = Item("Omen Sceptre", 82, wep_pool)
+        wep.rarity = "rare"
+        wep_prices = {
+            "Exalted Orb": 1.0,
+            "Preserved Jawbone": 17.0,
+            "Preserved Collarbone": 500.0,
+            "Omen of the Sovereign": 4.5,
+            "Omen of Dextral Necromancy": 1.0,
+        }
+        wep_rows = compare_next_actions(wep, ["hyb_fire_chaos"], 0, wep_prices, side="suffix")
+        jaw_row = next(r for r in wep_rows if "Ulaman Omen" in r["action"] and "Echoes" not in r["action"])
+        self.assertTrue(jaw_row["action"].startswith("Jawbone + Ulaman Omen"))
+        self.assertAlmostEqual(jaw_row["cost_ex"], 17.0 + 1.0 + 4.5, places=6)
+
+        # 5. solve_mdp enforces _slot_craft_rules on non-Jewellery slots (NO Catalysts even if allow_catalysts=True, uses Rib not Collarbone)
+        helm_pool = Pool({
+            "prefixes": [
+                {"family": "life", "text": "+# to maximum Life", "tags": ["life"], "tiers": [[1, 70, 100, 120, 200]]},
+                {"family": "mana", "text": "+# to maximum Mana", "tags": ["mana"], "tiers": [[1, 1, 10, 20, 2000]]},
+            ],
+            "suffixes": [
+                {"family": "fire_res", "text": "+#% to Fire Resistance", "tags": ["fire"], "tiers": [[1, 70, 40, 45, 200]]},
+                {"family": "light_radius", "text": "#% Light", "tags": [], "tiers": [[1, 1, 5, 10, 2000]]},
+            ],
+            "desecrated": {"desecrated": {"prefix": [], "suffix": []}},
+            "bases": {"Ancestral Tiara": {"max_quality": 20}},
+        })
+        helm_spec = {
+            "name": "Helmet Slot Rules Check",
+            "base": "Ancestral Tiara",
+            "ilvl": 82,
+            "base_cost": 100.0,
+            "start_rarity": "rare",
+            "start_hits": [0],
+            "targets": [
+                {"label": "T1 Life", "side": "prefix", "families": ["life"], "max_tier": 1},
+                {"label": "T1 Fire Res", "side": "suffix", "families": ["fire_res"], "max_tier": 1},
+            ],
+            "allow_catalysts": True,
+            "allow_desecrate": True,
+            "allow_annul": False,
+            "allow_omen_of_light": False,
+        }
+        helm_prices = {
+            "Exalted Orb": 200.0,
+            "Greater Exalted Orb": 250.0,
+            "Perfect Exalted Orb": 400.0,
+            "Omen of Sinistral Exaltation": 10.0,
+            "Omen of Dextral Exaltation": 10.0,
+            "Omen of Catalysing Exaltation": 0.1,
+            "Xoph's Catalyst": 0.1,
+            "Flesh Catalyst": 0.1,
+            "Preserved Rib": 11.0,
+            "Preserved Collarbone": 999.0,
+            "Omen of Dextral Necromancy": 1.0,
+            "Omen of Abyssal Echoes": 5.0,
+        }
+        res = solve_mdp(helm_spec, helm_pool, helm_prices, mc_rollouts=0)
+        actions_taken = [row["action"] for row in res["policy"]]
+        self.assertTrue(actions_taken)
+        self.assertFalse(any("Catalyst" in a or "Catalysing" in a for a in actions_taken))
+        self.assertFalse(any("Collarbone" in a for a in actions_taken))
+        rib_row = next(row for row in res["policy"] if row["action"].startswith("Rib (suffix)"))
+        self.assertAlmostEqual(rib_row["step_cost_ex"], 11.0 + 1.0, delta=6.0)
+
+    def test_parse_item_text_multiblock_pob_tags_dual_rarity_and_1_0_mods(self):
+        """parse_item_text parses all mod blocks, respects Prefix/Suffix headers for dual Rarity, strips PoB tags & Unscalable Value, and recognizes PoE2 1.0 mods."""
+        from poe2_craftsim import Pool, parse_item_text, poe2db_slot_to_pool_dict
+
+        slot = {
+            "prefix": [
+                {"family": "LocalIncreasedEnergyShield", "tiers": [{"ilvl": 74, "str": "+(61\u201473) to maximum Energy Shield", "weight": 1000}]},
+                {"family": "LocalIncreasedPhysicalDamageReductionRating", "tiers": [{"ilvl": 74, "str": "+(130\u2014150) to Armour", "weight": 1000}]},
+                {"family": "ItemFoundRarityIncreasePrefix", "tiers": [{"ilvl": 54, "str": "(21\u201425)% increased Rarity of Items found", "weight": 500}]},
+            ],
+            "suffix": [
+                {"family": "ItemFoundRarityIncrease", "tiers": [{"ilvl": 40, "str": "(15\u201419)% increased Rarity of Items found", "weight": 500}]},
+                {"family": "FireResistance", "tiers": [{"ilvl": 74, "str": "+(41\u201445)% to Fire Resistance", "weight": 1000}]},
+            ],
+        }
+        pool = Pool(poe2db_slot_to_pool_dict(slot, "Helmet (INT)"))
+
+        # 1. Multi-block Alt-copy with metadata, rune/implicit blocks, fractured/explicit block,
+        #    separate desecrated block, separate crafted block, dual Rarity headers, and Unscalable Value
+        alt_txt = (
+            "Item Class: Helmets\n"
+            "Rarity: Rare\n"
+            "Brimstone Visage\n"
+            "Ancestral Tiara\n"
+            "--------\n"
+            "Quality: +20% (augmented)\n"
+            "Armour: 145 (augmented)\n"
+            "Energy Shield: 310 (augmented)\n"
+            "--------\n"
+            "Requirements:\n"
+            "Level: 72\n"
+            "Int: 140\n"
+            "--------\n"
+            "Sockets: S S\n"
+            "--------\n"
+            "Item Level: 82\n"
+            "--------\n"
+            "{ Rune Modifier }\n"
+            "+12% to Fire Resistance (rune)\n"
+            "--------\n"
+            "{ Implicit Modifier }\n"
+            "15% increased Rarity of Items found\n"
+            "--------\n"
+            "{ Fractured Prefix Modifier \"Scintillating\" (Tier: 1) }\n"
+            "+70(61-73) to maximum Energy Shield\n"
+            "{ Prefix Modifier \"Dragon's\" (Tier: 1) }\n"
+            "24(21-25)% increased Rarity of Items found\n"
+            "{ Prefix Modifier \"Reinforced\" (Tier: 1) }\n"
+            "+145(130-150) to Armour\n"
+            "--------\n"
+            "{ Desecrated Suffix Modifier \"of the Lich\" }\n"
+            "Minions' Strikes have Melee Splash \u2014 Unscalable Value (desecrated)\n"
+            "{ Suffix Modifier \"of Excavation\" (Tier: 1) }\n"
+            "17(15-19)% increased Rarity of Items found\n"
+            "--------\n"
+            "{ Crafted Suffix Modifier \"of Reservation\" }\n"
+            "Minion Skills have 12% increased Spirit Reservation Efficiency \u2014 Unscalable Value (crafted)\n"
+            "--------\n"
+            "Corrupted\n"
+        )
+        it = parse_item_text(alt_txt, pool, default_base="Ancestral Tiara", default_ilvl=82)
+        self.assertTrue(it.corrupted)
+        by_fam = {m.family: m for m in it.mods}
+        self.assertNotIn("fire_res", by_fam)  # rune skipped
+        self.assertIn("flat_es", by_fam)
+        self.assertTrue(by_fam["flat_es"].fractured)
+        self.assertIn("localincreasedphysicaldamagereductionrating", by_fam)
+        self.assertEqual(by_fam["localincreasedphysicaldamagereductionrating"].value, 145)
+        # Dual Rarity MUST NOT be inverted: 24% -> rarity_p (prefix), 17% -> rarity_s (suffix)
+        self.assertIn("rarity_p", by_fam)
+        self.assertEqual(by_fam["rarity_p"].side, "prefix")
+        self.assertEqual(by_fam["rarity_p"].value, 24)
+        self.assertIn("rarity_s", by_fam)
+        self.assertEqual(by_fam["rarity_s"].side, "suffix")
+        self.assertEqual(by_fam["rarity_s"].value, 17)
+        # Subsequent -------- blocks MUST NOT be dropped
+        self.assertIn("minion_melee_splash", by_fam)
+        self.assertTrue(by_fam["minion_melee_splash"].desecrated)
+        self.assertEqual(by_fam["minion_melee_splash"].value, 1)
+        self.assertIn("spirit_reservation_efficiency", by_fam)
+        self.assertTrue(by_fam["spirit_reservation_efficiency"].crafted)
+        self.assertEqual(by_fam["spirit_reservation_efficiency"].value, 12)
+
+        # 2. Single Prefix Rarity with { Prefix Modifier } header must map to rarity_p (not rarity_s!)
+        single_p = parse_item_text(
+            "Rarity: Rare\nTest\nAncestral Tiara\n--------\nItem Level: 82\n--------\n"
+            "{ Prefix Modifier \"Dragon's\" (Tier: 1) }\n23(21-25)% increased Rarity of Items found\n",
+            pool,
+        )
+        self.assertEqual([(m.family, m.side, m.value) for m in single_p.mods], [("rarity_p", "prefix", 23)])
+
+        # 3. PoB inline tags ({desecrated}, {crafted}, {fractured}, {implicit}) + PoE2 1.0 Minion mods
+        pob_txt = (
+            "Rarity: RARE\n"
+            "Necro Crown\n"
+            "Ancestral Tiara\n"
+            "Item Level: 82\n"
+            "{implicit}+20% to Fire Resistance\n"
+            "{fractured}Minions have 28% increased maximum Life\n"
+            "{desecrated}Minions deal 42% increased Damage with Command Skills \u2014 Unscalable Value\n"
+            "{crafted}Temporary Minion Skills have +1 to Limit of Minions summoned \u2014 Unscalable Value\n"
+        )
+        pob_it = parse_item_text(pob_txt, pool, default_base="Ancestral Tiara", default_ilvl=82)
+        pob_by_fam = {m.family: m for m in pob_it.mods}
+        self.assertNotIn("fire_res", pob_by_fam)
+        self.assertNotIn("maximumlifeincreasepercent", pob_by_fam)
+        self.assertIn("minion_life", pob_by_fam)
+        self.assertTrue(pob_by_fam["minion_life"].fractured)
+        self.assertEqual(pob_by_fam["minion_life"].value, 28)
+        self.assertIn("minion_command_damage", pob_by_fam)
+        self.assertTrue(pob_by_fam["minion_command_damage"].desecrated)
+        self.assertEqual(pob_by_fam["minion_command_damage"].value, 42)
+        self.assertIn("temp_minion_limit", pob_by_fam)
+        self.assertTrue(pob_by_fam["temp_minion_limit"].crafted)
+        self.assertEqual(pob_by_fam["temp_minion_limit"].value, 1)
+
+    def test_desecrate_protects_unrevealed_forgemark_and_negative_bloodmarks(self):
+        """op_desecrate(allow_full=True) never deletes an unrevealed Forgemark, and poe2db parses negative Bloodmark ranges."""
+        from poe2_craftsim import Crafter, Item, Mod, Pool, poe2db_slot_to_pool_dict
+        from poe2_craftsim.poe2db import _parse_bounds
+
+        # 1. Negative Bloodmark range parsing (em-dash, ASCII hyphen, single negative, signed span)
+        self.assertEqual(_parse_bounds("(-25\u2014-15)% to Fire Resistance"), (-25, -15))
+        self.assertEqual(_parse_bounds("(-25--15)% to Cold Resistance"), (-25, -15))
+        self.assertEqual(_parse_bounds("-12% to Lightning Resistance"), (-12, -12))
+        self.assertEqual(_parse_bounds("(-10\u201410) to Strength"), (-10, 10))
+
+        slot = {
+            "prefix": [
+                {"family": "LocalIncreasedEnergyShield", "tiers": [{"ilvl": 74, "str": "+(50\u201465) to maximum Energy Shield", "weight": 1000}]},
+                {"family": "LocalIncreasedEnergyShieldPercent", "tiers": [{"ilvl": 74, "str": "(70\u201490)% increased Energy Shield", "weight": 1000}]},
+                {"family": "MovementVelocity", "tiers": [{"ilvl": 82, "str": "35% increased Movement Speed", "weight": 1000}]},
+                {"family": "IncreasedLife", "tiers": [{"ilvl": 74, "str": "+(60\u201480) to maximum Life", "weight": 1000}]},
+            ],
+            "suffix": [
+                {"family": "FireResistance", "tiers": [{"ilvl": 74, "str": "+(41\u201445)% to Fire Resistance", "weight": 1000}]},
+            ],
+            "bloodmark": [
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "str": "(-25\u2014-15)% to Fire Resistance"},
+            ],
+        }
+        pool = Pool(poe2db_slot_to_pool_dict(slot, "Boots (INT)"))
+        self.assertEqual((pool.raw["bloodmarks"][0]["lo"], pool.raw["bloodmarks"][0]["hi"]), (-25, -15))
+
+        prices = {"Incurable Hide": 55.0, "Preserved Rib": 12.0, "Bloodvial of Eldra": 44.0}
+
+        # 2. op_bloodvial rolls inside [-25, -15]
+        it_bm = Item("Bound Sandals", 82, pool)
+        it_bm.rarity = "rare"
+        it_bm.mods.append(Mod("fire_res", "suffix", 1, 74, 42, "Fire Res", ["fire"]))
+        cr_bm = Crafter({"start": {"base": "Bound Sandals", "ilvl": 82}}, pool, None, prices, rng=random.Random(13))
+        self.assertTrue(cr_bm.op_bloodvial(it_bm, {"name": "Bloodvial of Eldra", "target_family": "fire_res"}))
+        bm_mod = next(m for m in it_bm.mods if "bloodmark" in m.tags)
+        self.assertTrue(bm_mod.fractured)
+        self.assertEqual((bm_mod.lo, bm_mod.hi), (-25, -15))
+        self.assertGreaterEqual(bm_mod.value, -25)
+        self.assertLessEqual(bm_mod.value, -15)
+
+        # 3. op_desecrate(allow_full=True) NEVER removes an unrevealed Forgemark across many seeds
+        for seed in range(30):
+            it = Item("Bound Sandals", 82, pool)
+            it.rarity = "rare"
+            it.mods.append(Mod("flat_es", "prefix", 1, 74, 60, "+# ES", ["defence"]))
+            it.mods.append(Mod("inc_es", "prefix", 1, 74, 85, "#% inc ES", ["defence"]))
+            it.mods.append(Mod("move_speed", "prefix", 1, 82, 35, "#% MS", ["speed"]))
+            cr = Crafter({"start": {"base": "Bound Sandals", "ilvl": 82}}, pool, None, prices, rng=random.Random(seed))
+            self.assertTrue(cr.op_forgemark(it, {"name": "Incurable Hide", "target_family": "move_speed", "unrevealed_only": True}))
+            self.assertEqual(len(it.side("prefix")), 3)
+            self.assertTrue(cr.op_desecrate(it, {"bone": "Preserved Rib", "side": "prefix", "allow_full": True}))
+            self.assertTrue(any(m.family == "__forgemark__" and m.unrevealed for m in it.mods))
+
+        # 4. When the ONLY non-fractured prefix is an unrevealed Forgemark, op_desecrate(allow_full=True) refuses
+        it_locked = Item("Bound Sandals", 82, pool)
+        it_locked.rarity = "rare"
+        it_locked.mods.append(Mod("flat_es", "prefix", 1, 74, 60, "+# ES", ["defence"], fractured=True))
+        it_locked.mods.append(Mod("inc_es", "prefix", 1, 74, 85, "#% inc ES", ["defence"], fractured=True))
+        it_locked.mods.append(Mod("__forgemark__", "prefix", 0, 35, 0, "Unrevealed Forgemark", unrevealed=True))
+        cr_locked = Crafter({"start": {"base": "Bound Sandals", "ilvl": 82}}, pool, None, prices, rng=random.Random(1))
+        self.assertFalse(cr_locked.op_desecrate(it_locked, {"bone": "Preserved Rib", "side": "prefix", "allow_full": True}))
+        self.assertTrue(any(m.family == "__forgemark__" and m.unrevealed for m in it_locked.mods))
+
+    def test_version_matches_pyproject(self):
+        """Package __version__ matches pyproject.toml version (0.3.0)."""
+        import poe2_craftsim
+
+        with open(os.path.join(ROOT, "pyproject.toml"), encoding="utf-8") as f:
+            txt = f.read()
+        self.assertIn(f'version = "{poe2_craftsim.__version__}"', txt)
+        self.assertEqual(poe2_craftsim.__version__, "0.3.0")
 
 
 if __name__ == "__main__":

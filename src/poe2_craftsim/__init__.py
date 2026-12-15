@@ -34,7 +34,7 @@ from .poe2db import load_poe2db_pool, poe2db_slot_to_pool_dict
 from .prices import fetch_ninja_prices
 from .sim import load_prices, run_sensitivity, simulate
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "__version__",
