@@ -774,6 +774,148 @@ class Crafter:
         ))
         return True
 
+    def op_forgemark(self, it: Item, st: dict[str, Any]) -> bool:
+        """PoE 2 1.0 Forgemark (`Scarlet/Incurable/Undying Hide`, `Vermilion/Auric/Eternal Gold`,
+        `Crimson/Sanguine/Sovereign Iron`).
+
+        Removes a targeted non-fractured modifier (immediately unblocking its family!) and either
+        leaves an unrevealed Forgemark (`unrevealed_only=True`, enabling the Well-of-Souls
+        unblock tech before revealing) or immediately reveals a **Fractured** replacement on the
+        same side obeying the Forgemark's `min_ilvl` (`1` base / `35` Greater / `50` Perfect).
+        Cannot be applied to Corrupted or already-Fractured items.
+        """
+        forgemark_min_ilvl = {
+            "Scarlet Hide": 1, "Vermilion Gold": 1, "Crimson Iron": 1,
+            "Incurable Hide": 35, "Auric Gold": 35, "Sanguine Iron": 35,
+            "Undying Hide": 50, "Eternal Gold": 50, "Sovereign Iron": 50,
+        }
+        if it.corrupted or it.rarity != "rare":
+            return False
+        if any(m.fractured for m in it.mods):
+            return False
+        name = st.get("name") or st.get("forgemark") or "Incurable Hide"
+        min_ilvl = int(st.get("min_ilvl", forgemark_min_ilvl.get(name, 35)))
+
+        target_fams = st.get("target_families") or ([st["target_family"]] if st.get("target_family") else None)
+        keep_fams = set(st.get("keep_families") or [])
+        side_filter = st.get("side")
+
+        candidates = [
+            m for m in it.mods
+            if not m.fractured
+            and not m.unrevealed
+            and (side_filter is None or m.side == side_filter)
+            and (target_fams is None or m.family in target_fams)
+            and m.family not in keep_fams
+        ]
+        if not candidates:
+            return False
+        chosen = candidates[0] if target_fams else self._r().choice(candidates)
+        target_side = chosen.side
+
+        default_ex = 55.0 if min_ilvl == 35 else (450.0 if min_ilvl >= 50 else 2.0)
+        self.pay(it, name, default=default_ex)
+        it.remove(chosen)
+
+        if st.get("unrevealed_only", False):
+            it.mods.append(Mod(
+                "__forgemark__",
+                target_side,
+                0,
+                min_ilvl,
+                0,
+                f"Unrevealed Forgemark ({name})",
+                unrevealed=True,
+            ))
+            return True
+
+        rolled = it.roll(
+            side=target_side,
+            min_ilvl=min_ilvl,
+            family_exemption=self.family_exemption,
+            rng=self.rng,
+        )
+        if rolled is None:
+            return False
+        rolled.fractured = True
+        return True
+
+    def op_reveal_forgemark(self, it: Item, st: dict[str, Any]) -> bool:
+        """Open an unrevealed Forgemark at Varric's Reforging Bench into a Fractured mod."""
+        if it.corrupted:
+            return False
+        marks = [m for m in it.mods if m.family == "__forgemark__" and m.unrevealed]
+        if not marks:
+            return False
+        mark = marks[0]
+        target_side = mark.side
+        min_ilvl = int(st.get("min_ilvl", mark.ilvl or 35))
+        it.remove(mark)
+        rolled = it.roll(
+            side=target_side,
+            min_ilvl=min_ilvl,
+            family_exemption=self.family_exemption,
+            rng=self.rng,
+        )
+        if rolled is None:
+            return False
+        rolled.fractured = True
+        return True
+
+    def op_bloodvial(self, it: Item, st: dict[str, Any]) -> bool:
+        """PoE 2 1.0 Bloodvial (`Bloodvial of Eldra / Rithva / Sevira / Komaki`).
+
+        Replaces a chosen non-fractured Suffix with a **Fractured** Bloodmark modifier from the
+        slot's equal-weight Bloodmark pool. Fails cleanly on Corrupted, already-Fractured, or
+        below-ilvl items (`ilvl >= 65`, or `>= 75` for `Bloodvial of Sevira`).
+        """
+        if it.corrupted or it.rarity != "rare":
+            return False
+        if any(m.fractured for m in it.mods):
+            return False
+        name = st.get("name") or st.get("bloodvial") or "Bloodvial of Eldra"
+        req_ilvl = 75 if "Sevira" in name else 65
+        if it.ilvl < req_ilvl:
+            return False
+
+        pool_bms = st.get("candidates") or self.pool.raw.get("bloodmarks") or []
+        elig_bms = [b for b in pool_bms if int(b.get("ilvl", 65)) <= it.ilvl]
+        if not elig_bms:
+            return False
+
+        target_fams = st.get("target_families") or ([st["target_family"]] if st.get("target_family") else None)
+        keep_fams = set(st.get("keep_families") or [])
+        suffixes = [
+            m for m in it.mods
+            if m.side == "suffix"
+            and not m.fractured
+            and (target_fams is None or m.family in target_fams)
+            and m.family not in keep_fams
+        ]
+        if not suffixes:
+            return False
+        chosen = suffixes[0] if target_fams else self._r().choice(suffixes)
+
+        self.pay(it, name, default=45.0)
+        it.remove(chosen)
+        weights = [max(1, int(b.get("weight", 1) or 1)) for b in elig_bms]
+        picked = self._r().choices(elig_bms, weights=weights, k=1)[0]
+        lo, hi = int(picked.get("lo", 1)), int(picked.get("hi", 1))
+        val = self._r().randint(min(lo, hi), max(lo, hi))
+        it.mods.append(Mod(
+            str(picked.get("family", "bloodmark")),
+            "suffix",
+            1,
+            int(picked.get("ilvl", req_ilvl)),
+            val,
+            str(picked.get("text", "Bloodmark Modifier")),
+            ["bloodmark"],
+            fractured=True,
+            lo=min(lo, hi),
+            hi=max(lo, hi),
+        ))
+        return True
+
     def op_stop_if(self, it: Item, st: dict[str, Any]) -> Any:
         if evaluate_expr(st["when"], it.features()):
             it.exit_reason = st.get("label", "stopped")

@@ -62,7 +62,7 @@ def _normalize_template(text: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def _canonical_family(raw_family: str, text: str) -> str:
+def _canonical_family(raw_family: str, text: str, side: str | None = None) -> str:
     low = text.lower().strip()
     # Explicit text-based canonical IDs first (works for both normal mods AND Essences!)
     if "to fire resistance" in low and "and" not in low:
@@ -94,6 +94,8 @@ def _canonical_family(raw_family: str, text: str) -> str:
     if re.search(r"increased cast speed$", low):
         return "cast_speed"
     if "increased rarity of items found" in low:
+        if side == "prefix" or "prefix" in raw_family.lower():
+            return "rarity_p"
         return "rarity_s"
 
     for pat, name in _CANONICAL_FAMILY_PATTERNS:
@@ -140,6 +142,7 @@ def poe2db_slot_to_pool_dict(slot_data: dict[str, Any], slot_name: str = "PoE2 1
         "essences": {},
         # Match `Item.desecrated_candidates()` schema: `{faction: {"prefix": [[fam, txt, lo, hi]], "suffix": [...]}}`
         "desecrated": {"desecrated": {"prefix": [], "suffix": []}},
+        "bloodmarks": [],
     }
     for src_key, dst_key in (("prefix", "prefixes"), ("suffix", "suffixes")):
         seen_fams: set[str] = set()
@@ -156,7 +159,7 @@ def poe2db_slot_to_pool_dict(slot_data: dict[str, Any], slot_name: str = "PoE2 1
                 buckets.setdefault(tmpl, []).append(t)
             for b_tiers in buckets.values():
                 sample_text = str(b_tiers[0].get("str", ""))
-                cname = _canonical_family(raw_fam_name, sample_text)
+                cname = _canonical_family(raw_fam_name, sample_text, side=src_key)
                 if cname in seen_fams:
                     cname = f"{cname}_{len(seen_fams)}"
                 seen_fams.add(cname)
@@ -178,7 +181,7 @@ def poe2db_slot_to_pool_dict(slot_data: dict[str, Any], slot_name: str = "PoE2 1
         for d in slot_data.get(src_key, []):
             txt = str(d.get("str", ""))
             lo, hi = _parse_bounds(txt)
-            fam = _canonical_family(str(d.get("family", "")), txt)
+            fam = _canonical_family(str(d.get("family", "")), txt, side=side)
             if fam in seen_des:
                 continue
             seen_des.add(fam)
@@ -193,9 +196,9 @@ def poe2db_slot_to_pool_dict(slot_data: dict[str, Any], slot_name: str = "PoE2 1
         side = "prefix" if e.get("gen") == "prefix" else "suffix"
         # Pass empty raw_family first so text-based canonical family matching wins over essence display name;
         # fall back to essence slug only when text has no canonical family match.
-        fam_name = _canonical_family("", txt)
+        fam_name = _canonical_family("", txt, side=side)
         if fam_name == "mod":
-            fam_name = _canonical_family(nm, txt)
+            fam_name = _canonical_family(nm, txt, side=side)
         replaces = nm.startswith(_REPLACING_ESSENCE_PREFIXES) or "Alloy" in nm
         out["essences"][nm] = {
             "side": side,
@@ -210,6 +213,20 @@ def poe2db_slot_to_pool_dict(slot_data: dict[str, Any], slot_name: str = "PoE2 1
             # upgrade Magic->Rare without blocking subsequent Perfect/Corrupted Essences.
             "crafted": replaces,
         }
+    for bm in slot_data.get("bloodmark", []):
+        txt = str(bm.get("str", "")).strip()
+        if not txt:
+            continue
+        lo, hi = _parse_bounds(txt)
+        out["bloodmarks"].append({
+            "side": "prefix" if bm.get("gen") == "prefix" else "suffix",
+            "ilvl": int(bm.get("ilvl", 65)),
+            "weight": int(bm.get("weight", 1) or 1),
+            "text": txt,
+            "lo": lo,
+            "hi": hi,
+            "family": _canonical_family(txt, txt, side="suffix"),
+        })
     return out
 
 

@@ -875,6 +875,74 @@ class TestCraftSimMechanics(unittest.TestCase):
         self.assertIn("baselocaldefencesandmana", by_fam)
         self.assertEqual(len(parsed.side("prefix")), 3)
 
+    def test_poe2_1_0_forgemark_bloodvial_and_dual_rarity_poe2db(self):
+        """PoE2 1.0 Forgemark unblock+reveal, fractured/ilvl guards, Bloodvial suffix pool, and dual rarity_p/rarity_s."""
+        import random
+        from poe2_craftsim import Crafter, Item, Mod, Pool, poe2db_slot_to_pool_dict
+
+        boots_slot = {
+            "prefix": [
+                {"family": "BaseLocalDefences", "tiers": [{"ilvl": 74, "str": "+(50—65) to maximum Energy Shield", "weight": 1000}]},
+                {"family": "DefencesPercent", "tiers": [{"ilvl": 74, "str": "(70—90)% increased Energy Shield", "weight": 1000}]},
+                {"family": "MovementVelocity", "tiers": [
+                    {"ilvl": 82, "str": "35% increased Movement Speed", "weight": 1000},
+                    {"ilvl": 20, "str": "20% increased Movement Speed", "weight": 1000},
+                ]},
+                {"family": "ItemFoundRarityIncreasePrefix", "tiers": [{"ilvl": 47, "str": "(16—19)% increased Rarity of Items found", "weight": 500}]},
+            ],
+            "suffix": [
+                {"family": "ItemFoundRarityIncrease", "tiers": [{"ilvl": 40, "str": "(15—18)% increased Rarity of Items found", "weight": 500}]},
+                {"family": "FireResistance", "tiers": [{"ilvl": 74, "str": "+(41—45)% to Fire Resistance", "weight": 1000}]},
+                {"family": "ColdResistance", "tiers": [{"ilvl": 74, "str": "+(41—45)% to Cold Resistance", "weight": 1000}]},
+            ],
+            "bloodmark": [
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "str": "Cannot be Frozen"},
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "str": "Cannot be Chilled"},
+            ],
+        }
+        pdict = poe2db_slot_to_pool_dict(boots_slot, "Boots (INT)")
+        # Prefix & Suffix Rarity stay distinct (`rarity_p` vs `rarity_s`) so dual-rarity crafts work!
+        self.assertIn("rarity_p", {f["family"] for f in pdict["prefixes"]})
+        self.assertIn("rarity_s", {f["family"] for f in pdict["suffixes"]})
+        self.assertEqual(len(pdict["bloodmarks"]), 2)
+
+        pool = Pool(pdict)
+        prices = {"Incurable Hide": 58.0, "Bloodvial of Eldra": 44.0, "Exalted Orb": 1.0}
+        crafter = Crafter({"start": {"base": "Bound Sandals", "ilvl": 82}}, pool, None, prices, rng=random.Random(7))
+
+        # 1. Unrevealed Forgemark removes bad MS (unblocking move_speed!) then reveals a Fractured min_ilvl=35 mod
+        it = Item("Bound Sandals", 82, pool)
+        it.rarity = "rare"
+        it.mods.append(Mod("flat_es", "prefix", 1, 74, 60, "+# ES", ["defence"]))
+        it.mods.append(Mod("inc_es", "prefix", 1, 74, 85, "#% inc ES", ["defence"]))
+        it.mods.append(Mod("move_speed", "prefix", 2, 20, 20, "#% MS", ["speed"]))
+        it.mods.append(Mod("fire_res", "suffix", 1, 74, 42, "Fire Res", ["fire"]))
+
+        self.assertTrue(crafter.op_forgemark(it, {"name": "Incurable Hide", "target_family": "move_speed", "unrevealed_only": True}))
+        self.assertNotIn("move_speed", it.families())
+        self.assertTrue(any(m.family == "__forgemark__" and m.unrevealed for m in it.mods))
+        self.assertTrue(crafter.op_reveal_forgemark(it, {}))
+        self.assertFalse(any(m.family == "__forgemark__" for m in it.mods))
+        frac_mods = [m for m in it.mods if m.fractured]
+        self.assertEqual(len(frac_mods), 1)
+        self.assertGreaterEqual(frac_mods[0].ilvl, 35)
+
+        # 2. Already-fractured guard blocks a second Forgemark or Bloodvial
+        self.assertFalse(crafter.op_forgemark(it, {"name": "Incurable Hide", "target_family": "fire_res"}))
+        self.assertFalse(crafter.op_bloodvial(it, {"name": "Bloodvial of Eldra", "target_family": "fire_res"}))
+
+        # 3. Bloodvial on clean ilvl 82 rare replaces suffix with Fractured Bloodmark; ilvl 60 blocked
+        it_low = Item("Bound Sandals", 60, pool)
+        it_low.rarity = "rare"
+        it_low.mods.append(Mod("fire_res", "suffix", 1, 50, 30, "Fire Res", ["fire"]))
+        self.assertFalse(crafter.op_bloodvial(it_low, {"name": "Bloodvial of Eldra", "target_family": "fire_res"}))
+
+        it_ok = Item("Bound Sandals", 82, pool)
+        it_ok.rarity = "rare"
+        it_ok.mods.append(Mod("fire_res", "suffix", 1, 74, 42, "Fire Res", ["fire"]))
+        self.assertTrue(crafter.op_bloodvial(it_ok, {"name": "Bloodvial of Eldra", "target_family": "fire_res"}))
+        self.assertEqual(len([m for m in it_ok.mods if m.fractured and "bloodmark" in m.tags]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
