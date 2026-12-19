@@ -17,6 +17,7 @@ from .markov import analyze_funnel_stops, evaluate_markov_recipe, solve_absorbin
 from .model import (
     CURRENCY_MIN_ILVL,
     DEFAULT_LICH_WEIGHT,
+    GNAWED_BONE_MAX_ILVL,
     Item,
     Mod,
     Pool,
@@ -40,6 +41,7 @@ __all__ = [
     "__version__",
     "CURRENCY_MIN_ILVL",
     "DEFAULT_LICH_WEIGHT",
+    "GNAWED_BONE_MAX_ILVL",
     "Coe2Database",
     "fetch_coe2_data",
     "load_coe2_file",

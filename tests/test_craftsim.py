@@ -172,8 +172,10 @@ class TestCraftSimMechanics(unittest.TestCase):
         self.assertEqual(it.quality, 40)
         self.assertEqual(it.quality_tag, "attack")
 
-    def test_fracture_unrevealed_one_in_three(self):
-        recipe = {
+    def test_fracture_requires_four_fracturable_non_desecrated_mods(self):
+        """PoE 2 1.0 Fracturing Orb requires >= 4 fracturable (non-desecrated, non-unrevealed) mods."""
+        # 1. 3 regular mods + 1 unrevealed desecrated mod -> ONLY 3 fracturable mods -> BLOCKED (0 fracture cost)
+        recipe_3_unrev = {
             "start": {
                 "base": "Gold Ring", "ilvl": 82, "cost": 0, "rarity": "rare",
                 "mods": [
@@ -187,12 +189,37 @@ class TestCraftSimMechanics(unittest.TestCase):
                 {"op": "fracture"},
             ],
         }
-        for seed in range(30):
-            cr = Crafter(recipe, self.pool, self.valuer, self.prices, rng=random.Random(seed))
-            it = cr.craft()
-            frac = [m for m in it.mods if m.fractured]
-            self.assertEqual(len(frac), 1)
-            self.assertFalse(frac[0].unrevealed)
+        cr_unrev = Crafter(recipe_3_unrev, self.pool, self.valuer, self.prices, rng=random.Random(1))
+        it_unrev = cr_unrev.craft()
+        self.assertEqual([m for m in it_unrev.mods if m.fractured], [])
+        self.assertAlmostEqual(it_unrev.cost, self.prices["Preserved Collarbone"], places=4)
+
+        # 2. 3 regular mods + 1 revealed desecrated mod -> STILL only 3 fracturable mods -> BLOCKED
+        it_3_rev = Item("Gold Ring", 82, self.pool)
+        it_3_rev.rarity = "rare"
+        for fam, side in (("ltng_att", "prefix"), ("fire_res", "suffix"), ("rarity_s", "suffix")):
+            it_3_rev.mods.append(Mod(fam, side, 1, 75, 30, fam))
+        it_3_rev.mods.append(Mod("cold_res", "suffix", 1, 75, 35, "Cold Res", desecrated=True))
+        cr_rev = Crafter({"start": {"base": "Gold Ring", "ilvl": 82}}, self.pool, self.valuer, self.prices, rng=random.Random(2))
+        self.assertFalse(cr_rev.op_fracture(it_3_rev, {}))
+        self.assertEqual(it_3_rev.cost, 0.0)
+
+        # 3. 4 regular mods + 1 desecrated mod -> SUCCEEDS and NEVER fractures the desecrated mod
+        for unrev in (True, False):
+            for seed in range(25):
+                it_4 = Item("Gold Ring", 82, self.pool)
+                it_4.rarity = "rare"
+                for fam, side in (("ltng_att", "prefix"), ("life", "prefix"), ("fire_res", "suffix"), ("rarity_s", "suffix")):
+                    it_4.mods.append(Mod(fam, side, 1, 75, 30, fam))
+                it_4.mods.append(
+                    Mod("__unrevealed__" if unrev else "cold_res", "suffix", 0 if unrev else 1, 1 if unrev else 75, 0 if unrev else 35, "Desec", desecrated=True, unrevealed=unrev)
+                )
+                cr4 = Crafter({"start": {"base": "Gold Ring", "ilvl": 82}}, self.pool, self.valuer, self.prices, rng=random.Random(seed))
+                self.assertTrue(cr4.op_fracture(it_4, {}))
+                frac = [m for m in it_4.mods if m.fractured]
+                self.assertEqual(len(frac), 1)
+                self.assertFalse(frac[0].desecrated)
+                self.assertFalse(frac[0].unrevealed)
 
     def test_dusk_ring_4p_2s_slots(self):
         it = Item("Dusk Ring", 82, self.pool)
@@ -1312,6 +1339,129 @@ class TestCraftSimMechanics(unittest.TestCase):
             txt = f.read()
         self.assertIn(f'version = "{poe2_craftsim.__version__}"', txt)
         self.assertEqual(poe2_craftsim.__version__, "0.3.0")
+
+    def test_poe2_1_0_currency_min_ilvl_and_sinistral_necromancy_full_side(self):
+        """PoE 2 1.0 currency ilvl floors (44/70 Transmute+Augment, 35/50 Regal/Exalt/Chaos, Ancient 40, Gnawed<=64) and 3P/0S + Sinistral Necromancy."""
+        from poe2_craftsim import CURRENCY_MIN_ILVL, GNAWED_BONE_MAX_ILVL
+
+        # 1. Verified 1.0 floors
+        self.assertEqual(CURRENCY_MIN_ILVL["greater_magic"], 44)
+        self.assertEqual(CURRENCY_MIN_ILVL["perfect_magic"], 70)
+        self.assertEqual(CURRENCY_MIN_ILVL["greater_transmute"], 44)
+        self.assertEqual(CURRENCY_MIN_ILVL["perfect_transmute"], 70)
+        self.assertEqual(CURRENCY_MIN_ILVL["greater_augment"], 44)
+        self.assertEqual(CURRENCY_MIN_ILVL["perfect_augment"], 70)
+        self.assertEqual(CURRENCY_MIN_ILVL["greater"], 35)
+        self.assertEqual(CURRENCY_MIN_ILVL["perfect"], 50)
+        self.assertEqual(CURRENCY_MIN_ILVL["ancient_bone"], 40)
+        self.assertEqual(GNAWED_BONE_MAX_ILVL, 64)
+
+        prices = dict(self.prices)
+        prices.update({
+            "Greater Orb of Transmutation": 1.0,
+            "Perfect Orb of Transmutation": 10.0,
+            "Greater Orb of Augmentation": 1.2,
+            "Perfect Orb of Augmentation": 80.0,
+            "Greater Regal Orb": 5.0,
+            "Perfect Regal Orb": 20.0,
+            "Greater Exalted Orb": 4.0,
+            "Perfect Exalted Orb": 40.0,
+            "Greater Chaos Orb": 20.0,
+            "Perfect Chaos Orb": 100.0,
+            "Gnawed Collarbone": 2.0,
+            "Preserved Collarbone": 30.0,
+            "Ancient Collarbone": 400.0,
+            "Omen of Sinistral Necromancy": 2.0,
+            "Omen of Dextral Necromancy": 2.0,
+        })
+        cr = Crafter({"start": {"base": "Gold Ring", "ilvl": 82}}, self.pool, self.valuer, prices, rng=random.Random(17))
+
+        # 2. Hard item.ilvl >= min_ilvl gates for Greater/Perfect Transmute, Augment, Regal, Exalt, Chaos, Ancient & Gnawed
+        it_43 = Item("Gold Ring", 43, self.pool)
+        self.assertFalse(cr.op_transmute(it_43, {"grade": "greater"}))
+        self.assertEqual(it_43.rarity, "normal")
+        self.assertEqual(it_43.cost, 0.0)
+
+        it_69 = Item("Gold Ring", 69, self.pool)
+        self.assertFalse(cr.op_transmute(it_69, {"grade": "perfect"}))
+        self.assertTrue(cr.op_transmute(it_69, {"grade": "greater"}))
+        self.assertFalse(cr.op_augment(it_69, {"grade": "perfect"}))
+        self.assertTrue(cr.op_augment(it_69, {"grade": "greater"}))
+
+        it_70 = Item("Gold Ring", 70, self.pool)
+        self.assertTrue(cr.op_transmute(it_70, {"grade": "perfect"}))
+        self.assertTrue(cr.op_augment(it_70, {"grade": "perfect"}))
+        # exact_add_distribution enforces hard ilvl gate too
+        it_e69 = Item("Gold Ring", 69, self.pool)
+        it_e69.rarity = "magic"
+        self.assertEqual(exact_add_distribution(it_e69, side="prefix", grade="perfect_magic"), [])
+        it_e70 = Item("Gold Ring", 70, self.pool)
+        it_e70.rarity = "magic"
+        dist_70 = exact_add_distribution(it_e70, side="suffix", grade="perfect_magic")
+        # Family Retention at min_ilvl=70 keeps families whose T1 < 70 (e.g. all_attr T1)
+        self.assertIn("all_attr", {d["family"] for d in dist_70})
+
+        it_34 = Item("Gold Ring", 34, self.pool)
+        it_34.rarity = "magic"
+        it_34.mods.append(Mod("life", "prefix", 5, 20, 40, "+# Life"))
+        self.assertFalse(cr.op_regal(it_34, {"grade": "greater"}))
+        it_34.rarity = "rare"
+        self.assertFalse(cr.op_exalt(it_34, {"grade": "greater"}))
+        self.assertFalse(cr.op_chaos(it_34, {"grade": "greater"}))
+
+        it_49 = Item("Gold Ring", 49, self.pool)
+        it_49.rarity = "rare"
+        it_49.mods.append(Mod("life", "prefix", 4, 30, 60, "+# Life"))
+        self.assertFalse(cr.op_exalt(it_49, {"grade": "perfect"}))
+        self.assertFalse(cr.op_chaos(it_49, {"grade": "perfect"}))
+
+        # Ancient bone requires item ilvl >= 40; Gnawed requires item ilvl <= 64
+        it_39 = Item("Gold Ring", 39, self.pool)
+        it_39.rarity = "rare"
+        it_39.mods.append(Mod("life", "prefix", 5, 20, 40, "+# Life"))
+        self.assertFalse(cr.op_desecrate(it_39, {"bone": "Ancient Collarbone", "side": "suffix"}))
+        self.assertTrue(cr.op_desecrate(it_39, {"bone": "Gnawed Collarbone", "side": "suffix"}))
+
+        it_65 = Item("Gold Ring", 65, self.pool)
+        it_65.rarity = "rare"
+        it_65.mods.append(Mod("life", "prefix", 3, 45, 80, "+# Life"))
+        self.assertFalse(cr.op_desecrate(it_65, {"bone": "Gnawed Collarbone", "side": "suffix"}))
+        self.assertTrue(cr.op_desecrate(it_65, {"bone": "Ancient Collarbone", "side": "suffix"}))
+
+        # 3. 3P/0S + Omen of Sinistral Necromancy (full target side while opposite side < 3):
+        #    works cleanly WITHOUT allow_full, removes 1 random unfractured prefix, adds veiled desecrated prefix,
+        #    leaves 0 suffixes untouched, and preserves fractured prefixes!
+        for seed in range(25):
+            it_3p0s = Item("Gold Ring", 82, self.pool)
+            it_3p0s.rarity = "rare"
+            it_3p0s.mods.append(Mod("phys_att", "prefix", 1, 75, 20, "Phys", fractured=True))
+            it_3p0s.mods.append(Mod("life", "prefix", 1, 75, 110, "Life"))
+            it_3p0s.mods.append(Mod("mana", "prefix", 1, 75, 90, "Mana"))
+            cr_s = Crafter({"start": {"base": "Gold Ring", "ilvl": 82}}, self.pool, self.valuer, prices, rng=random.Random(seed))
+            self.assertTrue(cr_s.op_desecrate(
+                it_3p0s,
+                {"bone": "Preserved Collarbone", "omen": "Omen of Sinistral Necromancy", "unrevealed_only": True},
+            ))
+            self.assertEqual(len(it_3p0s.side("prefix")), 3)
+            self.assertEqual(len(it_3p0s.side("suffix")), 0)
+            self.assertTrue(any(m.family == "phys_att" and m.fractured for m in it_3p0s.mods))
+            des_mods = [m for m in it_3p0s.mods if m.desecrated and m.unrevealed]
+            self.assertEqual(len(des_mods), 1)
+            self.assertEqual(des_mods[0].side, "prefix")
+            self.assertAlmostEqual(it_3p0s.cost, 32.0, places=4)
+
+        # Also verify 3P/2S + Sinistral Necromancy (revealed) removes a prefix and leaves both suffixes intact
+        it_3p2s = Item("Gold Ring", 82, self.pool)
+        it_3p2s.rarity = "rare"
+        for fam in ("phys_att", "life", "mana"):
+            it_3p2s.mods.append(Mod(fam, "prefix", 1, 75, 50, fam))
+        for fam in ("fire_res", "cold_res"):
+            it_3p2s.mods.append(Mod(fam, "suffix", 1, 75, 42, fam))
+        self.assertTrue(cr.op_desecrate(it_3p2s, {"bone": "Preserved Collarbone", "omen": "Omen of Sinistral Necromancy"}))
+        self.assertEqual(len(it_3p2s.side("prefix")), 3)
+        self.assertEqual(len(it_3p2s.side("suffix")), 2)
+        self.assertEqual({m.family for m in it_3p2s.side("suffix")}, {"fire_res", "cold_res"})
+        self.assertEqual(len([m for m in it_3p2s.side("prefix") if m.desecrated]), 1)
 
 
 if __name__ == "__main__":

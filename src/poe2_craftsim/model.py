@@ -7,15 +7,25 @@ import random
 import re
 from typing import Any
 
-# Verified PoE 2 1.0 Minimum Modifier Level gates (POE2_HTC / Craft of Exile).
-# Note: Minimum Modifier Level NEVER removes a mod family from the pool; if no
-# tier of a family meets the floor, the highest rollable tier of that family stays.
+# Verified PoE 2 1.0 Minimum Modifier Level gates (poe2db / Craft of Exile 2).
+# Note: Minimum Modifier Level NEVER removes a mod family from the pool (Family
+# Retention): if no tier of a family meets the floor, the highest rollable tier
+# of that family stays in the pool.
 CURRENCY_MIN_ILVL: dict[str, int] = {
     "normal": 0,
-    "greater": 35,
-    "perfect": 50,
-    "ancient_bone": 40,
+    "greater": 35,          # Greater Regal / Exalt / Chaos / Forgemark
+    "perfect": 50,          # Perfect Regal / Exalt / Chaos / Forgemark
+    "greater_magic": 44,    # Greater Orb of Transmutation / Augmentation
+    "perfect_magic": 70,    # Perfect Orb of Transmutation / Augmentation
+    "greater_transmute": 44,
+    "perfect_transmute": 70,
+    "greater_augment": 44,
+    "perfect_augment": 70,
+    "ancient_bone": 40,     # Ancient Rib / Collarbone / Jawbone (requires item ilvl >= 40)
 }
+
+# Gnawed Rib / Collarbone / Jawbone can only be applied to items of item level <= 64.
+GNAWED_BONE_MAX_ILVL: int = 64
 
 # Empirically measured Lich/desecrated mod weight when no faction omen is used
 # (POE2_HTC: measured from 40 bone offerings; poe2db placeholder of 1 is wrong).

@@ -9,6 +9,7 @@ from .model import (
     CATALYST_TAG_MAP,
     CURRENCY_MIN_ILVL,
     DEFAULT_LICH_WEIGHT,
+    GNAWED_BONE_MAX_ILVL,
     OMEN_POOL,
     Item,
     Mod,
@@ -52,10 +53,15 @@ class Crafter:
         self.valuer = valuer
         self.prices = prices
         self.rng = rng
-        # Verified PoE 2 0.5.x floors: Greater=35, Perfect=50, Ancient Bone=40
-        # Recipes can still override via greater_min_ilvl / perfect_min_ilvl.
+        # Verified PoE 2 1.0 floors:
+        # - Greater/Perfect Transmute & Augment: 44 / 70
+        # - Greater/Perfect Regal / Exalt / Chaos: 35 / 50
+        # - Ancient Bone: 40 (Gnawed Bone: max_ilvl 64)
+        # Recipes can still override via greater_min_ilvl / perfect_min_ilvl / etc.
         self.gmin = int(recipe.get("greater_min_ilvl", CURRENCY_MIN_ILVL["greater"]))
         self.pmin = int(recipe.get("perfect_min_ilvl", CURRENCY_MIN_ILVL["perfect"]))
+        self.gmin_magic = int(recipe.get("greater_magic_min_ilvl", CURRENCY_MIN_ILVL["greater_magic"]))
+        self.pmin_magic = int(recipe.get("perfect_magic_min_ilvl", CURRENCY_MIN_ILVL["perfect_magic"]))
         self.ancient_min = int(recipe.get("ancient_min_ilvl", CURRENCY_MIN_ILVL["ancient_bone"]))
         self.lich_weight = float(recipe.get("lich_weight", DEFAULT_LICH_WEIGHT))
         self.family_exemption = bool(recipe.get("family_exemption", True))
@@ -118,26 +124,37 @@ class Crafter:
             lo=t[2], hi=t[3],
         ))
 
-    def _grade_min_ilvl(self, grade: str | None) -> int:
+    def _grade_min_ilvl(self, grade: str | None, *, magic: bool = False) -> int:
+        if grade in ("greater_magic", "greater_transmute", "greater_augment"):
+            return self.gmin_magic
+        if grade in ("perfect_magic", "perfect_transmute", "perfect_augment"):
+            return self.pmin_magic
         if grade == "greater":
-            return self.gmin
+            return self.gmin_magic if magic else self.gmin
         if grade == "perfect":
-            return self.pmin
+            return self.pmin_magic if magic else self.pmin
         return 0
 
     # --- Basic & Currency Ops ------------------------------------------------
     def op_transmute(self, it: Item, st: dict[str, Any]) -> bool:
-        if it.rarity != "normal":
+        if it.corrupted or it.rarity != "normal":
             return False
         grade = st.get("grade")
+        mi = self._grade_min_ilvl(grade, magic=True)
+        if mi > 0 and it.ilvl < mi:
+            return False
         name = {
             "greater": "Greater Orb of Transmutation",
+            "greater_magic": "Greater Orb of Transmutation",
+            "greater_transmute": "Greater Orb of Transmutation",
             "perfect": "Perfect Orb of Transmutation",
+            "perfect_magic": "Perfect Orb of Transmutation",
+            "perfect_transmute": "Perfect Orb of Transmutation",
         }.get(grade, "Orb of Transmutation")
         self.pay(it, name, default=1)
         it.rarity = "magic"
         it.roll(
-            min_ilvl=self._grade_min_ilvl(grade),
+            min_ilvl=mi,
             family_exemption=self.family_exemption,
             rng=self.rng,
             side_split=bool(st.get("side_split", self.side_split)),
@@ -185,16 +202,23 @@ class Crafter:
         return True
 
     def op_augment(self, it: Item, st: dict[str, Any]) -> bool:
-        if it.rarity != "magic" or it.nmods() >= 2:
+        if it.corrupted or it.rarity != "magic" or it.nmods() >= 2:
             return False
         grade = st.get("grade")
+        mi = self._grade_min_ilvl(grade, magic=True)
+        if mi > 0 and it.ilvl < mi:
+            return False
         name = {
             "greater": "Greater Orb of Augmentation",
+            "greater_magic": "Greater Orb of Augmentation",
+            "greater_augment": "Greater Orb of Augmentation",
             "perfect": "Perfect Orb of Augmentation",
+            "perfect_magic": "Perfect Orb of Augmentation",
+            "perfect_augment": "Perfect Orb of Augmentation",
         }.get(grade, "Orb of Augmentation")
         self.pay(it, name, default=1)
         it.roll(
-            min_ilvl=self._grade_min_ilvl(grade),
+            min_ilvl=mi,
             family_exemption=self.family_exemption,
             rng=self.rng,
             side_split=bool(st.get("side_split", self.side_split)),
@@ -202,9 +226,12 @@ class Crafter:
         return True
 
     def op_regal(self, it: Item, st: dict[str, Any]) -> bool:
-        if it.rarity != "magic":
+        if it.corrupted or it.rarity != "magic":
             return False
         grade = st.get("grade")
+        mi = self._grade_min_ilvl(grade)
+        if mi > 0 and it.ilvl < mi:
+            return False
         side = st.get("side")
         homog = bool(st.get("homogenise", False))
         if homog:
@@ -220,7 +247,7 @@ class Crafter:
         it.rarity = "rare"
         it.roll(
             side=side,
-            min_ilvl=self._grade_min_ilvl(grade),
+            min_ilvl=mi,
             homogenise=homog,
             family_exemption=self.family_exemption,
             rng=self.rng,
@@ -233,7 +260,10 @@ class Crafter:
         Omen of Catalysing Exaltation (`catalyse=True`), Omen of Greater Exaltation (`double=True`),
         and `homogenise=True`."""
         grade = grade or st.get("grade")
-        if it.rarity != "rare":
+        if it.corrupted or it.rarity != "rare":
+            return False
+        mi = self._grade_min_ilvl(grade)
+        if mi > 0 and it.ilvl < mi:
             return False
         mp, ms = it.max_affixes()
         if it.nmods() >= mp + ms:
@@ -319,9 +349,12 @@ class Crafter:
     def op_chaos(self, it: Item, st: dict[str, Any]) -> bool:
         """Chaos Orb (normal/greater/perfect), with optional `side` (Sinistral/Dextral Erasure)
         and `whittle=True` (Omen of Whittling removes lowest required-ilvl mod)."""
-        if it.rarity != "rare" or not it.mods:
+        if it.corrupted or it.rarity != "rare" or not it.mods:
             return False
         grade = st.get("grade")
+        mi = self._grade_min_ilvl(grade)
+        if mi > 0 and it.ilvl < mi:
+            return False
         side = st.get("side")
         whittle = bool(st.get("whittle", False))
 
@@ -347,7 +380,7 @@ class Crafter:
         gone = self._r().choice(pool)
         it.remove(gone)
         it.roll(
-            min_ilvl=self._grade_min_ilvl(grade),
+            min_ilvl=mi,
             family_exemption=self.family_exemption,
             rng=self.rng,
         )
@@ -501,8 +534,12 @@ class Crafter:
         """Abyssal Bone + Well of Souls reveal (+ Abyssal Echoes + optional Omen of Light retry loop).
 
         Options:
-        - `bone`: Gnawed / Preserved / Ancient Collarbone (Ancient applies min_ilvl=40)
-        - `side`: "prefix" | "suffix" (forces side via Sinistral/Dextral Necromancy if `omen` given)
+        - `bone`: Gnawed (item ilvl <= 64) / Preserved / Ancient Rib, Collarbone, or Jawbone
+          (Ancient applies min_ilvl=40 with Family Retention and requires item ilvl >= 40)
+        - `side`: "prefix" | "suffix" (automatically inferred from `omen` when Sinistral/Dextral Necromancy is set)
+        - `omen`: e.g. `"Omen of Sinistral Necromancy"` / `"Omen of Dextral Necromancy"`; works cleanly on
+          a full `3/3` target side even when the opposite side has `< 3` mods (e.g. `3P/0S`, `3P/2S`),
+          removing 1 random unfractured mod on the target side and adding a Desecrated mod on that side
         - `pool` / `pool_omen`: "ulaman" | "amanamu" | "kurgal" -> faction-exclusive pool
         - `include_normal`: defaults to True when no faction omen is used, False with faction omen
         - `prefer`: list of family names OR `{"family": ..., "max_tier": ...}` dicts in priority order
@@ -510,37 +547,58 @@ class Crafter:
         - `light_retries`: max `Omen of Light + Annul` retries if reveal fails `accept` / `prefer` (default 0)
         - `accept`: optional feature expression (e.g. `"t2flats >= 3"`) determining when a reveal is good enough
           to stop `light_retries` (defaults to matching any item in `prefer`)
-        - `unrevealed_only`: if True, leaves an unrevealed slot (for 1-in-3 Fracturing Orb tech)
+        - `unrevealed_only`: if True, leaves a veiled/unrevealed Desecrated modifier slot
         """
-        if it.rarity != "rare":
+        if it.corrupted or it.rarity != "rare":
             return False
         if it.has_desecrated():
             return False
 
         bone = st.get("bone", "Preserved Collarbone")
+        if "Gnawed" in bone and it.ilvl > GNAWED_BONE_MAX_ILVL:
+            return False
+        min_ilvl = self.ancient_min if "Ancient" in bone else int(st.get("min_ilvl", 0))
+        if min_ilvl > 0 and it.ilvl < min_ilvl:
+            return False
+
+        omen = st.get("omen") or ""
         side = st.get("side")
         if side is None:
-            open_sides = [s for s in ("prefix", "suffix") if it.open_side(s)]
-            side = self._r().choice(open_sides) if open_sides else self._r().choice(["prefix", "suffix"])
+            if "Sinistral Necromancy" in omen:
+                side = "prefix"
+            elif "Dextral Necromancy" in omen:
+                side = "suffix"
+            else:
+                open_sides = [s for s in ("prefix", "suffix") if it.open_side(s)]
+                side = self._r().choice(open_sides) if open_sides else self._r().choice(["prefix", "suffix"])
 
-        # Handle full side (bone removes a random non-fractured, revealed mod on that side if allow_full)
+        # Handle full target side: Sinistral/Dextral Necromancy on a 3/3 target side (even when opposite
+        # side < 3) or explicit allow_full=True removes 1 random unfractured, revealed mod on that side.
+        is_side_necro = (
+            ("Sinistral Necromancy" in omen and side == "prefix")
+            or ("Dextral Necromancy" in omen and side == "suffix")
+        )
+        allow_full = st.get("allow_full")
+        if allow_full is None:
+            allow_full = is_side_necro
+        removed_for_full: Mod | None = None
         if not it.open_side(side):
-            if not st.get("allow_full", False):
+            if not allow_full:
                 return False
             rem_pool = [m for m in it.mods if not m.fractured and not m.unrevealed and m.side == side]
             if not rem_pool:
                 return False
-            it.remove(self._r().choice(rem_pool))
+            removed_for_full = self._r().choice(rem_pool)
+            it.remove(removed_for_full)
 
         poolname = st.get("pool") or OMEN_POOL.get(st.get("pool_omen", ""), None)
         include_normal = st.get("include_normal", None)
-        min_ilvl = self.ancient_min if "Ancient" in bone else int(st.get("min_ilvl", 0))
         lich_weight = float(st.get("lich_weight", self.lich_weight))
 
         if st.get("unrevealed_only", False):
             self.pay(it, bone)
-            if st.get("omen"):
-                self.pay(it, st["omen"])
+            if omen:
+                self.pay(it, omen, default=1.5)
             it.mods.append(Mod(
                 "__unrevealed__", side, 0, 1, 0, "Unrevealed Desecrated Modifier",
                 desecrated=True, unrevealed=True,
@@ -584,11 +642,13 @@ class Crafter:
                 family_exemption=self.family_exemption,
             )
             if not options:
+                if attempt == 0 and removed_for_full is not None:
+                    it.mods.append(removed_for_full)
                 return False
 
             self.pay(it, bone)
-            if st.get("omen"):
-                self.pay(it, st["omen"])
+            if omen:
+                self.pay(it, omen, default=1.5)
             if st.get("pool_omen"):
                 self.pay(it, st["pool_omen"], default=1.5)
 
@@ -647,12 +707,14 @@ class Crafter:
         return applied
 
     def op_fracture(self, it: Item, st: dict[str, Any]) -> bool:
-        """Fracturing Orb: requires Rare with >= 4 explicit mods (unrevealed slots count
-        toward the 4-mod minimum but cannot be selected -> 1-in-3 trick)."""
-        if it.rarity != "rare" or it.has_fractured() or it.nmods() < 4:
+        """PoE 2 1.0 Fracturing Orb: requires uncorrupted, non-fractured Rare with
+        >= 4 fracturable (non-desecrated, non-unrevealed) explicit mods.
+        Desecrated modifiers cannot be fractured and do not count toward the 4-mod gate.
+        """
+        if it.corrupted or it.rarity != "rare" or it.has_fractured():
             return False
-        cands = [m for m in it.mods if not m.fractured and not m.unrevealed]
-        if not cands:
+        cands = [m for m in it.mods if not m.fractured and not m.desecrated and not m.unrevealed]
+        if len(cands) < 4:
             return False
         self.pay(it, "Fracturing Orb", default=2000)
         chosen = self._r().choice(cands)

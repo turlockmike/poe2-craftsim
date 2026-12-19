@@ -23,6 +23,7 @@ from .model import (
     CATALYST_TAG_MAP,
     CURRENCY_MIN_ILVL,
     DEFAULT_LICH_WEIGHT,
+    GNAWED_BONE_MAX_ILVL,
     Item,
     Mod,
     Pool,
@@ -106,6 +107,8 @@ def exact_add_distribution(
             stacklevel=2,
         )
     min_ilvl = CURRENCY_MIN_ILVL.get(grade, 0)
+    if min_ilvl > 0 and item.ilvl < min_ilvl:
+        return []
     bias = catalyst_factor(quality) if (bias_tag and quality > 0) else 1.0
     blocked = set(blocked_families) if blocked_families else None
     cands = item.roll_candidates(
@@ -162,6 +165,8 @@ def exact_double_exalt_hit_prob(
         return 0.0
 
     min_ilvl = CURRENCY_MIN_ILVL.get(grade, 0)
+    if min_ilvl > 0 and item.ilvl < min_ilvl:
+        return 0.0
     bias = catalyst_factor(quality) if (bias_tag and quality > 0) else 1.0
     blocked = set(blocked_families) if blocked_families else None
 
@@ -621,10 +626,13 @@ def compare_next_actions(
                 omen_cost = float(prices.get(oname, 1.5))
                 label_side = f" + {'Sinistral' if s == 'prefix' else 'Dextral'} Necro"
 
-            for bone, min_ilvl in (
-                (preserved_bone, 0),
-                (ancient_bone, CURRENCY_MIN_ILVL["ancient_bone"]),
-            ):
+            bone_opts: list[tuple[str, int]] = [(preserved_bone, 0)]
+            gnawed_bone = preserved_bone.replace("Preserved ", "Gnawed ")
+            if item.ilvl <= GNAWED_BONE_MAX_ILVL and gnawed_bone in prices:
+                bone_opts.insert(0, (gnawed_bone, 0))
+            if item.ilvl >= CURRENCY_MIN_ILVL["ancient_bone"]:
+                bone_opts.append((ancient_bone, CURRENCY_MIN_ILVL["ancient_bone"]))
+            for bone, min_ilvl in bone_opts:
                 entries = item.desecrated_candidates(
                     side=s, poolname=None, include_normal=True,
                     lich_weight=lich_weight, min_ilvl=min_ilvl,
@@ -1096,12 +1104,16 @@ def solve_mdp(
 
         # --- Magic actions ---
         if rarity_int == 1:
-            # 1. Augment if < 2 mods
+            # 1. Augment if < 2 mods (Greater Augment = min_ilvl 44, Perfect Augment = min_ilvl 70)
             if cur_p + cur_s < 2:
-                for grade, name in (("normal", "Orb of Augmentation"), ("greater", "Greater Orb of Augmentation")):
+                for grade, name in (("normal", "Orb of Augmentation"), ("greater_magic", "Greater Orb of Augmentation")):
                     dist = exact_add_distribution(rep, side=None, grade=grade)
                     if dist:
                         actions.append((name, float(prices.get(name, 1.0)), _add_dist_to_trans(dist, 1)))
+                if "Perfect Orb of Augmentation" in prices:
+                    dist = exact_add_distribution(rep, side=None, grade="perfect_magic")
+                    if dist:
+                        actions.append(("Perfect Orb of Augmentation", float(prices["Perfect Orb of Augmentation"]), _add_dist_to_trans(dist, 1)))
             # 2. Regal -> Rare
             for grade, name in (("normal", "Regal Orb"), ("perfect", "Perfect Regal Orb")):
                 rep_r = rep.clone()
