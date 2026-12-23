@@ -29,6 +29,7 @@ from .model import (
     Pool,
     catalyst_expected_gain,
     catalyst_factor,
+    classify_item_slot,
 )
 
 
@@ -408,30 +409,22 @@ def _worst_tier(fam: dict[str, Any]) -> list[Any]:
 
 
 def _slot_craft_rules(base_name: str) -> tuple[bool, str, str, bool]:
-    """Infer PoE2 1.0 `(allow_catalysts, preserved_bone, ancient_bone, allow_lord_omens)` from item base/slot.
+    """Infer PoE2 1.0.1 `(allow_catalysts, preserved_bone, ancient_bone, allow_lord_omens)` from item base/slot.
 
     - Rings & Amulets: Breach Catalysts allowed; Collarbone; Abyssal Lord Omens allowed.
     - Belts: NO Catalysts; Collarbone; Abyssal Lord Omens allowed.
-    - Armour / Focus / Shields: NO Catalysts; Rib; NO Abyssal Lord Omens.
-    - Weapons / Quivers: NO Catalysts; Jawbone; Abyssal Lord Omens allowed.
+    - Armour / Focus / Shields / Bucklers: NO Catalysts; Rib; NO Abyssal Lord Omens.
+    - Weapons (incl. Swords, Traps, Daggers, Sceptres) & Quivers: NO Catalysts; Jawbone;
+      Abyssal Lord Omens allowed (1.0.1 fixed Swords, Traps, and Daggers).
     """
-    b = (base_name or "").lower()
-    if any(k in b for k in ("ring", "amulet")):
+    slot = classify_item_slot(base_name)
+    if slot in ("ring", "amulet"):
         return True, "Preserved Collarbone", "Ancient Collarbone", True
-    if any(k in b for k in ("belt", "sash")):
+    if slot == "belt":
         return False, "Preserved Collarbone", "Ancient Collarbone", True
-    if any(k in b for k in (
-        "helmet", "helm", "tiara", "circlet", "crown", "hood", "mask",
-        "boots", "sandal", "greaves", "slipper", "shoes",
-        "gloves", "cuff", "gauntlet", "wrap", "mitts",
-        "body", "armour", "robe", "raiment", "regalia", "vestment", "coat", "plate", "brigandine", "tunic", "garb",
-        "focus", "foci", "shield", "buckler", "targe",
-    )):
+    if slot in ("helmet", "boots", "gloves", "body_armour", "focus", "shield", "buckler"):
         return False, "Preserved Rib", "Ancient Rib", False
-    if any(k in b for k in (
-        "wand", "sceptre", "staff", "bow", "crossbow", "mace", "sword", "axe",
-        "dagger", "claw", "quarterstaff", "spear", "flail", "quiver", "weapon",
-    )):
+    if slot in ("weapon", "quiver"):
         return False, "Preserved Jawbone", "Ancient Jawbone", True
     # Default for synthetic ring-pool unit tests with custom base names
     return True, "Preserved Collarbone", "Ancient Collarbone", True
@@ -655,11 +648,9 @@ def compare_next_actions(
                         if entries_u is not None
                         else None
                     )
-                    echo_cost = 0.0
-                    if echoes > 0:
-                        p0 = exact_desecrate_hit_prob(entries, _is_hit, k=3, echoes=0)
-                        # Expected Echoes spent = (1 - p0) * price(Echoes)
-                        echo_cost = (1.0 - p0) * float(prices.get("Omen of Abyssal Echoes", 110.0))
+                    # PoE 2 1.0 / 1.0.1: Omen of Abyssal Echoes must be activated before
+                    # opening the Well of Souls and is ALWAYS consumed upfront on reveal.
+                    echo_cost = float(echoes) * float(prices.get("Omen of Abyssal Echoes", 110.0)) if echoes > 0 else 0.0
                     cost = float(prices.get(bone, 195.0)) + omen_cost + echo_cost
                     results.append(_make_row(
                         f"{bone} ({s}){label_side}" + (" + Echoes" if echoes else ""),
@@ -693,7 +684,7 @@ def compare_next_actions(
                         if entries_u is not None
                         else None
                     )
-                    echo_cost = (1.0 - p0) * float(prices.get("Omen of Abyssal Echoes", 110.0)) if echoes else 0.0
+                    echo_cost = float(echoes) * float(prices.get("Omen of Abyssal Echoes", 110.0)) if echoes else 0.0
                     cost = float(prices.get(preserved_bone, 195.0)) + omen_cost + lord_omen_cost + echo_cost
                     results.append(_make_row(
                         f"{bone_short} + {poolname.title()} Omen ({s}){label_side}" + (" + Echoes" if echoes else ""),
@@ -1249,7 +1240,7 @@ def solve_mdp(
                                 1,
                             )
                             trans.append((nxt_miss, 1.0 - p_hit))
-                        echo_cost = (1.0 - p0) * float(prices.get("Omen of Abyssal Echoes", 110.0)) if echoes else 0.0
+                        echo_cost = float(echoes) * float(prices.get("Omen of Abyssal Echoes", 110.0)) if echoes else 0.0
                         cost = float(prices.get(preserved_bone, 195.0)) + omen_cost + echo_cost
                         actions.append((
                             f"{bone_short} ({s}){s_lbl}" + (" + Echoes" if echoes else ""),

@@ -1,4 +1,4 @@
-"""Core PoE 2 (1.0) item, modifier pool, catalyst, and valuation model."""
+"""Core PoE 2 (1.0.1) item, modifier pool, catalyst, and valuation model."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,7 @@ import random
 import re
 from typing import Any
 
-# Verified PoE 2 1.0 Minimum Modifier Level gates (poe2db / Craft of Exile 2).
+# Verified PoE 2 1.0 / 1.0.1 Minimum Modifier Level gates (poe2db / Craft of Exile 2).
 # Note: Minimum Modifier Level NEVER removes a mod family from the pool (Family
 # Retention): if no tier of a family meets the floor, the highest rollable tier
 # of that family stays in the pool.
@@ -26,6 +26,149 @@ CURRENCY_MIN_ILVL: dict[str, int] = {
 
 # Gnawed Rib / Collarbone / Jawbone can only be applied to items of item level <= 64.
 GNAWED_BONE_MAX_ILVL: int = 64
+
+# PoE 2 1.0.1 Bloodvial slot eligibility and item-level gates.
+# Patch 1.0.1 expanded Bloodvial of Eldra to Shields, Foci, and Bucklers, and fixed
+# Sceptres with "Bloodmarked by Komaki" not being Reforgeable.
+BLOODVIAL_RULES: dict[str, dict[str, Any]] = {
+    "Bloodvial of Eldra": {
+        "slots": frozenset({"helmet", "boots", "gloves", "body_armour", "shield", "focus", "buckler"}),
+        "min_ilvl": 65,
+        "patch_note": "1.0.1 added Shield, Focus, and Buckler modifiers.",
+    },
+    "Bloodvial of Rithva": {
+        "slots": frozenset({"amulet", "ring"}),
+        "min_ilvl": 65,
+    },
+    "Bloodvial of Sevira": {
+        "slots": frozenset({"amulet", "belt"}),
+        "min_ilvl": 75,
+        "mod_ilvl": 65,
+    },
+    "Bloodvial of Komaki": {
+        "slots": frozenset({"weapon"}),
+        "min_ilvl": 65,
+        "patch_note": "1.0.1 fixed Sceptres with 'Bloodmarked by Komaki' not being Reforgeable.",
+    },
+}
+
+# PoE 2 1.0.1 Sanguar-exclusive Rare-replacing Essences (all Essences stamp { Crafted };
+# exact slot modifiers populate automatically once 1.0.1 poe2db data is ingested).
+SANGUAR_ESSENCES: dict[str, dict[str, Any]] = {
+    "Essence of the Sanguar": {
+        "replaces": True,
+        "crafted": True,
+        "sanguar_exclusive": True,
+        "patch_added": "1.0.1",
+        "slot_mods_pending_poe2db": True,
+    },
+    "Bloodbound Essence": {
+        "replaces": True,
+        "crafted": True,
+        "sanguar_exclusive": True,
+        "patch_added": "1.0.1",
+        "slot_mods_pending_poe2db": True,
+    },
+}
+
+# Notable PoE 2 1.0.1 craftable bases / socketables added in Conquerors of Wraeclast 1.0.1.
+PATCH_1_0_1_ITEMS: dict[str, dict[str, Any]] = {
+    "Enriched Crimson Amulet": {
+        "slot": "amulet",
+        "max_quality": 20,
+        "allow_catalysts": True,
+        "patch_added": "1.0.1",
+    },
+    "Enriched Bloodstone Amulet": {
+        "slot": "amulet",
+        "max_quality": 20,
+        "allow_catalysts": True,
+        "patch_added": "1.0.1",
+    },
+    "Bat Idol": {
+        "slot": "idol",
+        "source": "Hunting Grounds",
+        "patch_added": "1.0.1",
+    },
+}
+
+_RING_WORD_RE = re.compile(r"\brings?\b", re.I)
+_VEST_WORD_RE = re.compile(r"\bvests?\b", re.I)
+_TRAP_WORD_RE = re.compile(r"\btraps?\b", re.I)
+
+
+def classify_item_slot(base_or_slot: str | None) -> str | None:
+    """Classify a PoE 2 item base or slot label into a canonical slot category.
+
+    Returns one of: ``"ring"``, ``"amulet"``, ``"belt"``, ``"helmet"``, ``"boots"``,
+    ``"gloves"``, ``"body_armour"``, ``"focus"``, ``"buckler"``, ``"shield"``,
+    ``"quiver"``, ``"weapon"``, ``"idol"``, or ``None`` if unrecognized.
+    """
+    b = (base_or_slot or "").strip().lower()
+    if not b:
+        return None
+    if "idol" in b:
+        return "idol"
+    if "quiver" in b:
+        return "quiver"
+    if "amulet" in b:
+        return "amulet"
+    if any(k in b for k in ("belt", "sash")):
+        return "belt"
+    if "buckler" in b:
+        return "buckler"
+    if any(k in b for k in ("focus", "foci")):
+        return "focus"
+    if any(k in b for k in ("shield", "targe")):
+        return "shield"
+    if any(k in b for k in (
+        "helmet", "helm", "tiara", "circlet", "crown", "hood", "mask", "visage",
+    )):
+        return "helmet"
+    if any(k in b for k in (
+        "boots", "boot", "sandal", "greaves", "slipper", "shoes", "sabaton",
+    )):
+        return "boots"
+    if any(k in b for k in (
+        "gloves", "glove", "cuff", "gauntlet", "wrap", "mitts", "bracers", "vambraces",
+    )):
+        return "gloves"
+    if any(k in b for k in (
+        "body", "armour", "armor", "robe", "raiment", "regalia", "vestment", "coat",
+        "plate", "brigandine", "tunic", "garb", "ringmail", "chainmail", "cuirass",
+        "hauberk", "doublet", "mantle", "jacket",
+    )) or _VEST_WORD_RE.search(b):
+        return "body_armour"
+    if any(k in b for k in (
+        "wand", "sceptre", "staff", "bow", "crossbow", "mace", "sword", "axe",
+        "dagger", "claw", "quarterstaff", "spear", "flail", "talisman", "weapon",
+    )) or _TRAP_WORD_RE.search(b):
+        return "weapon"
+    if _RING_WORD_RE.search(b):
+        return "ring"
+    return None
+
+
+def _resolve_bloodvial_rule(bloodvial_name: str) -> dict[str, Any] | None:
+    if bloodvial_name in BLOODVIAL_RULES:
+        return BLOODVIAL_RULES[bloodvial_name]
+    low = (bloodvial_name or "").lower()
+    for full_name, rule in BLOODVIAL_RULES.items():
+        short = full_name.rsplit(" ", 1)[-1].lower()
+        if short in low:
+            return rule
+    return None
+
+
+def is_bloodvial_eligible(bloodvial_name: str, base_or_slot: str) -> bool:
+    """Return True iff `bloodvial_name` is legal on `base_or_slot` in PoE 2 1.0.1."""
+    rule = _resolve_bloodvial_rule(bloodvial_name)
+    if rule is None:
+        return False
+    slot = classify_item_slot(base_or_slot)
+    if slot is None:
+        return False
+    return slot in rule["slots"]
 
 # Empirically measured Lich/desecrated mod weight when no faction omen is used
 # (POE2_HTC: measured from 40 bone offerings; poe2db placeholder of 1 is wrong).

@@ -11,13 +11,15 @@ NINJA_URL = "https://poe.ninja/poe2/api/economy/exchange/current/overview"
 CRAFT_TYPES = [
     "Currency",
     "Expedition",  # PoE 2 1.0 Resistance Fluxes (Blazing/Chilling/Crackling/Void Flux)
-    "Forgemarks",  # PoE 2 1.0 Forgemarks
+    "Forgemarks",  # PoE 2 1.0 Forgemarks & Bloodvials
     "Abyss",       # Abyssal bones
     "Ritual",      # Omens
     "Breach",      # Catalysts
-    "Essences",    # Essences & Alloys
+    "Essences",    # Essences (incl. 1.0.1 Sanguar Essences)
+    "Verisium",    # Verisium Alloys & Upgrades
     "Delirium",    # Liquid emotions
     "Runes",
+    "Idols",       # Socketable Idols (incl. 1.0.1 Bat Idol)
     "SoulCores",
 ]
 HEADERS = {"User-Agent": "poe2-craftsim/0.1 (+https://github.com/turlockmike/poe2-craftsim)"}

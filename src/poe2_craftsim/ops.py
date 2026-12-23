@@ -6,17 +6,20 @@ import warnings
 from typing import Any
 
 from .model import (
+    BLOODVIAL_RULES,
     CATALYST_TAG_MAP,
     CURRENCY_MIN_ILVL,
     DEFAULT_LICH_WEIGHT,
     GNAWED_BONE_MAX_ILVL,
     OMEN_POOL,
+    SANGUAR_ESSENCES,
     Item,
     Mod,
     Pool,
     Valuer,
     catalyst_factor,
     catalyst_gain,
+    classify_item_slot,
     evaluate_expr,
 )
 
@@ -437,15 +440,19 @@ class Crafter:
         return self.op_chaos(it, st2)
 
     def op_essence(self, it: Item, st: dict[str, Any]) -> bool:
-        """Essences & Alloys.
+        """Essences & Alloys (PoE 2 1.0 / 1.0.1).
 
+        - ALL Essences (Lesser, Normal, Greater, Perfect, Corrupted, Sanguar) & Alloys
+          stamp ``crafted=True`` (``{ Crafted }``) and consume the 1/1 Crafted mod cap.
         - Lesser / Normal / Greater: upgrades Normal->Magic or Magic->Rare,
-          adding the guaranteed mod (no conflict, open slot required).
-        - Perfect / Corrupted / Alloy (`replaces=True`): on Rare items, removes
-          one non-fractured mod (respecting `side` via Sinistral/Dextral
+          adding the guaranteed ``crafted=True`` mod (no conflict, open slot required).
+        - Perfect / Corrupted / Sanguar / Alloy (``replaces=True``): on Rare items,
+          removes one non-fractured mod (respecting ``side`` via Sinistral/Dextral
           Crystallisation, or freeing the target affix if full) and adds the
-          guaranteed `crafted=True` mod (max 1 crafted mod per item).
+          guaranteed ``crafted=True`` mod (max 1 crafted mod per item).
         """
+        if it.corrupted:
+            return False
         name = st["name"]
         e = self.pool.essences.get(name)
         if not e:
@@ -457,6 +464,7 @@ class Crafter:
             "Essence of Delirium",
             "Essence of Insanity",
             "Essence of the Abyss",
+            *SANGUAR_ESSENCES.keys(),
         )
         replaces = (
             bool(e.get("replaces", False))
@@ -468,7 +476,7 @@ class Crafter:
         fam_name = e["family"]
 
         if not replaces:
-            if it.rarity == "rare" or fam_name in it.families():
+            if it.rarity == "rare" or it.has_crafted() or fam_name in it.families():
                 return False
             next_rarity = "magic" if it.rarity == "normal" else "rare"
             mp, ms = it.max_affixes(next_rarity)
@@ -486,14 +494,14 @@ class Crafter:
             val = self._r().randint(e["lo"], e["hi"])
             it.mods.append(Mod(
                 fam_name, target_side, 0, e["ilvl"], val, text, tags,
-                crafted=bool(e.get("crafted", False)),
+                crafted=True,
                 lo=e["lo"], hi=e["hi"],
                 max_quality_bonus=int(e.get("max_quality_bonus", 0)),
             ))
             it.rarity = next_rarity
             return True
 
-        # Perfect / Corrupted Essence / Alloy (Rare swap)
+        # Perfect / Corrupted / Sanguar Essence / Alloy (Rare swap)
         if it.rarity != "rare" or it.has_crafted():
             return False
         remove_side = st.get("remove_side") or st.get("side")
@@ -652,14 +660,23 @@ class Crafter:
             if st.get("pool_omen"):
                 self.pay(it, st["pool_omen"], default=1.5)
 
+            if max_echoes > 0:
+                # PoE 2 1.0 / 1.0.1: Omen of Abyssal Echoes must be activated BEFORE
+                # opening the Well of Souls and is ALWAYS consumed on reveal, even if
+                # you pick from the first 3-mod offer without clicking reroll.
+                self.pay(it, "Omen of Abyssal Echoes", default=110)
+
             rerolls = max_echoes
+            rerolls_used = 0
             while True:
                 offer = _draw_desecrate_offer(options, k=3, rng=self.rng)
                 pick, hit_pref = _pick_from_offer(offer)
                 if hit_pref or rerolls <= 0:
                     break
                 rerolls -= 1
-                self.pay(it, "Omen of Abyssal Echoes", default=110)
+                rerolls_used += 1
+                if rerolls_used > 1:
+                    self.pay(it, "Omen of Abyssal Echoes", default=110)
 
             val = self._r().randint(pick["lo"], pick["hi"])
             mod = Mod(
@@ -903,42 +920,69 @@ class Crafter:
         return True
 
     def op_reveal_forgemark(self, it: Item, st: dict[str, Any]) -> bool:
-        """Open an unrevealed Forgemark at Varric's Reforging Bench into a Fractured mod."""
+        """Open all pending unrevealed Forgemarks at Varric's Reforging Bench into Fractured mods.
+
+        In PoE 2 1.0 / 1.0.1 you can stack multiple Forgemarks onto distinct mods before
+        clicking Reveal once, which unveils and locks all pending veils as Fractured.
+        """
         if it.corrupted:
             return False
         marks = [m for m in it.mods if m.family == "__forgemark__" and m.unrevealed]
         if not marks:
             return False
-        mark = marks[0]
-        target_side = mark.side
-        min_ilvl = int(st.get("min_ilvl", mark.ilvl or 35))
-        it.remove(mark)
-        rolled = it.roll(
-            side=target_side,
-            min_ilvl=min_ilvl,
-            family_exemption=self.family_exemption,
-            rng=self.rng,
-        )
-        if rolled is None:
-            return False
-        rolled.fractured = True
-        return True
+        revealed_any = False
+        for mark in marks:
+            target_side = mark.side
+            min_ilvl = int(st.get("min_ilvl", mark.ilvl or 35))
+            it.remove(mark)
+            rolled = it.roll(
+                side=target_side,
+                min_ilvl=min_ilvl,
+                family_exemption=self.family_exemption,
+                rng=self.rng,
+            )
+            if rolled is None:
+                continue
+            rolled.fractured = True
+            revealed_any = True
+        return revealed_any
 
     def op_bloodvial(self, it: Item, st: dict[str, Any]) -> bool:
-        """PoE 2 1.0 Bloodvial (`Bloodvial of Eldra / Rithva / Sevira / Komaki`).
+        """PoE 2 1.0.1 Bloodvial (`Bloodvial of Eldra / Rithva / Sevira / Komaki`).
 
         Replaces a chosen non-fractured Suffix with a **Fractured** Bloodmark modifier from the
-        slot's equal-weight Bloodmark pool. Fails cleanly on Corrupted, already-Fractured, or
-        below-ilvl items (`ilvl >= 65`, or `>= 75` for `Bloodvial of Sevira`).
+        slot's Bloodmark pool. Enforces PoE 2 1.0.1 slot eligibility and item-level gates:
+        - `Bloodvial of Eldra` (`ilvl >= 65`): Helmet, Boots, Gloves, Body Armour, Shield, Focus, Buckler
+          (1.0.1 added Shield, Foci, and Buckler modifiers).
+        - `Bloodvial of Rithva` (`ilvl >= 65`): Amulets & Rings.
+        - `Bloodvial of Sevira` (`ilvl >= 75`): Amulets & Belts.
+        - `Bloodvial of Komaki` (`ilvl >= 65`): Weapons (incl. Sceptres; 1.0.1 fixed Sceptre Reforging).
         """
         if it.corrupted or it.rarity != "rare":
             return False
         if any(m.fractured for m in it.mods):
             return False
         name = st.get("name") or st.get("bloodvial") or "Bloodvial of Eldra"
-        req_ilvl = 75 if "Sevira" in name else 65
+        rule = BLOODVIAL_RULES.get(name)
+        if rule is None:
+            low = name.lower()
+            for full_name, r in BLOODVIAL_RULES.items():
+                if full_name.rsplit(" ", 1)[-1].lower() in low:
+                    rule = r
+                    break
+        req_ilvl = int(rule["min_ilvl"]) if rule is not None else (75 if "Sevira" in name else 65)
         if it.ilvl < req_ilvl:
             return False
+
+        # Enforce 1.0.1 slot eligibility whenever the item base or pool slot is classifiable.
+        if rule is not None:
+            slot = (
+                classify_item_slot(it.base)
+                or classify_item_slot(st.get("slot"))
+                or classify_item_slot(self.pool.raw.get("slot"))
+            )
+            if slot is not None and slot not in rule["slots"]:
+                return False
 
         pool_bms = st.get("candidates") or self.pool.raw.get("bloodmarks") or []
         elig_bms = [b for b in pool_bms if int(b.get("ilvl", 65)) <= it.ilvl]

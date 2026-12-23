@@ -1,6 +1,6 @@
 # poe2-craftsim
 
-**Exact Path of Exile 2 (1.0 — Conquerors of Wraeclast) single-craft MDP optimizer and profit-craft batch funnel simulator.**
+**Exact Path of Exile 2 (1.0.1 — Conquerors of Wraeclast) single-craft MDP optimizer and profit-craft batch funnel simulator.**
 
 Zero external dependencies (pure Python 3.11+ stdlib). Built for two jobs that most crafting tools separate:
 
@@ -102,20 +102,20 @@ poe2-craftsim run recipes/keyson_day3_attack_nolight.json --prices data/prices_l
 
 ---
 
-## PoE 2 (1.0) Mechanics Modeled
+## PoE 2 (1.0.1) Mechanics Modeled
 
 | Mechanic | Implementation |
 |---|---|
 | **PoE 2 1.0 Resistance Fluxes (`op_flux`)** | Models `Blazing`, `Chilling`, `Crackling`, and `Void Flux` tier-preserving resistance swaps with duplicate-family guard, fractured guard, `corrupted` guard, and `ilvl` cap enforcement. |
-| **PoE 2 1.0 Forgemarks (`op_forgemark`, `op_reveal_forgemark`)** | Models `Scarlet/Incurable/Undying Hide`, `Vermilion/Auric/Eternal Gold`, and `Crimson/Sanguine/Sovereign Iron` (`min_ilvl` 1 / 35 / 50). Removes a non-fractured mod (immediately unblocking its family) and either leaves a protected unrevealed Forgemark (`unrevealed_only=True`) or reveals a Fractured replacement via `op_reveal_forgemark` (with `corrupted` and already-fractured guards). |
-| **PoE 2 1.0 Bloodvials (`op_bloodvial`)** | Models `Bloodvial of Eldra / Rithva / Sevira / Komaki`, swapping a non-fractured suffix for a Fractured Bloodmark from the slot's Bloodmark pool (supporting negative bounds, `ilvl >= 65` / `>= 75` for Sevira, and `corrupted`/already-fractured guards). |
-| **poe2db 1.0 Multi-Slot Adapter (`poe2db.py`)** | Zero-dep `load_poe2db_pool` / `poe2db_slot_to_pool_dict` converts all PoE 2 1.0 slots (Helmets, Boots, Gloves, Body Armours, Foci, Belts, Rings, Amulets, Sceptres) directly into `Pool` objects. |
-| **Minimum Modifier Level** | Verified PoE 2 1.0 floors: `Greater/Perfect Transmute & Augment = 44 / 70`, `Greater/Perfect Regal / Exalt / Chaos / Forgemark = 35 / 50`, `Ancient Bone = 40` (requires `ilvl >= 40`), `Gnawed Bone max_ilvl = 64`, with PoE 2's **Family Retention rule** (if no tier of a family meets the floor, the highest rollable tier stays in the pool). |
+| **PoE 2 1.0 / 1.0.1 Forgemarks (`op_forgemark`, `op_reveal_forgemark`)** | Models `Scarlet/Incurable/Undying Hide`, `Vermilion/Auric/Eternal Gold`, and `Crimson/Sanguine/Sovereign Iron` (`min_ilvl` 1 / 35 / 50). Removes a targeted non-fractured mod (immediately unblocking its family) and either stacks unrevealed Forgemark veils (`unrevealed_only=True`, enabling Well-of-Souls unblock tech) or reveals all pending veils into Fractured replacements via a single `op_reveal_forgemark` (with `corrupted` and already-fractured guards). |
+| **PoE 2 1.0.1 Bloodvials (`op_bloodvial`)** | Models `Bloodvial of Eldra / Rithva / Sevira / Komaki`, swapping a non-fractured suffix for a Fractured Bloodmark with strict 1.0.1 slot & `ilvl` guards: **Eldra** (`ilvl >= 65`, Armour + **Shield, Focus, Buckler** added in 1.0.1), **Rithva** (`ilvl >= 65`, Amulets & Rings), **Sevira** (`ilvl >= 75`, Amulets & Belts), and **Komaki** (`ilvl >= 65`, Weapons including Sceptres — 1.0.1 fixed `"Bloodmarked by Komaki"` Sceptre Reforging). |
+| **poe2db 1.0 / 1.0.1 Multi-Slot Adapter (`poe2db.py`)** | Zero-dep `load_poe2db_pool` / `poe2db_slot_to_pool_dict` converts all PoE 2 slots directly into `Pool` objects, plus idempotent `apply_patch_1_0_1_adjustments(...)` for 1.0.1 jewellery mod buffs (Ring `% inc Fire/Cold/Lightning/Chaos Damage` `12-14`..`24-28` & `+50%` weight; Amulet `% inc Spell Damage` `14-18`..`42-48`; Ring/Amulet `Cast Speed` `+25%` weight & `Life Regeneration` `-20%` weight). Core Sceptre pools also include two Puppet Master mods enabled in 1.0.1 when refreshed from `poe2db` / CoE2. |
+| **Minimum Modifier Level** | Verified PoE 2 1.0 / 1.0.1 floors: `Greater/Perfect Transmute & Augment = 44 / 70`, `Greater/Perfect Regal / Exalt / Chaos / Forgemark = 35 / 50`, `Ancient Bone = 40` (requires `ilvl >= 40`), `Gnawed Bone max_ilvl = 64`, with PoE 2's **Family Retention rule** (if no tier of a family meets the floor, the highest rollable tier stays in the pool). |
 | **Catalysts & `Omen of Catalysing Exaltation`** | Per-orb quality gain `round(clamp(30 * e^(-ilvl/30) - 0.3, 1, 20))` (20% chance `1→2`); weight boost `1 + 0.2*q` up to 20% (`5.0×`), `+0.12/%` above 20% (`7.4×` at 40%); floor-rounded quality stat scaling; freely combines with `Greater`/`Perfect Exalt` and `Sinistral`/`Dextral Exaltation`. |
-| **Desecration (Well of Souls)** | Exact 3-choice weighted-without-replacement math across distinct families. Plain bones roll combined normal + Lich mods (empirical default `lich_weight=2500`); faction omens (`Sovereign`/Ulaman, `Liege`/Amanamu, `Blackblooded`/Kurgal) roll faction pools. Full `Omen of Abyssal Echoes` rerolls and `Omen of Light` desecrated-only Annul retry loops. |
-| **Essences & Alloys** | Lesser/Normal/Greater upgrade Magic→Rare; Perfect/Corrupted/Alloy (`Swift Alloy`, `Essence of the Breach`) swap one mod on a Rare item respecting `Sinistral`/`Dextral Crystallisation` and the 1-crafted-mod cap. `Essence of the Breach` raises catalyst cap `20% → 40%` at `req_lvl=0`. |
+| **Desecration (Well of Souls)** | Exact 3-choice weighted-without-replacement math across distinct families. Plain bones roll combined normal + Lich mods (empirical default `lich_weight=2500`); faction omens (`Sovereign`/Ulaman, `Liege`/Amanamu, `Blackblooded`/Kurgal) work on Jewellery, Quivers, and Weapons (including Swords, Traps, and Daggers fixed in 1.0.1). `Omen of Abyssal Echoes` is always consumed upfront on reveal once activated; `Omen of Light` retries remove only the desecrated mod. Note: Atlas `Armaments of Evil` (1.0.1) adds a multichoice drop option for Tier 5 Abyssal Rares with maximum sockets (or 1–2 Desecrated mods) for craft-base sourcing. |
+| **Essences & Alloys** | **ALL Essences** (Lesser, Normal, Greater, Perfect, Corrupted, and 1.0.1 Sanguar-exclusive `Essence of the Sanguar` / `Bloodbound Essence`) & Verisium Alloys stamp `{ Crafted }` and consume the 1/1 Crafted mod cap. Lesser/Normal/Greater upgrade Normal/Magic→Rare; Perfect/Corrupted/Sanguar/Alloy swap one mod on a Rare item respecting `Sinistral`/`Dextral Crystallisation`. `Essence of the Breach` raises catalyst cap `20% → 40%` at `req_lvl=0`. |
 | **Alchemy, Chaos, Annul, Whittling, Fracturing** | Patch 0.5 `Orb of Alchemy` upgrades Normal or wipes Magic → 4-mod Rare (`Sinistral`/`Dextral Alchemy` supported). `Omen of Whittling` pairs with Chaos Orb (removes lowest-ilvl mod + rolls replacement, preserving 40% Breach quality). `Fracturing Orb` enforces `>= 4` fracturable (non-desecrated, non-unrevealed) explicit mods. Legacy `homogenise=True` (removed in Patch 0.4) emits a deprecation warning. |
-| **Special Ring Bases** | `Gold`, `Prismatic`, `Amethyst`, `Breach` (40% cap), `Dusk` (4P/2S), `Kinetic`, and elemental/attribute rings. |
+| **Special Ring & 1.0.1 Bases** | `Gold`, `Prismatic`, `Amethyst`, `Breach` (40% cap), `Dusk` (4P/2S), `Kinetic`, and elemental/attribute rings, plus 1.0.1 `Enriched Crimson Amulet`, `Enriched Bloodstone Amulet`, and `Bat Idol` metadata (`PATCH_1_0_1_ITEMS`). |
 
 ---
 

@@ -1,11 +1,12 @@
-"""Zero-dependency adapter converting poe2db.tw 1.0 ModsView JSON into a `poe2_craftsim.Pool`."""
+"""Zero-dependency adapter converting poe2db.tw 1.0 / 1.0.1 ModsView JSON into a `poe2_craftsim.Pool`."""
 from __future__ import annotations
 
+import copy
 import json
 import re
 from typing import Any
 
-from .model import Pool
+from .model import Pool, SANGUAR_ESSENCES, classify_item_slot
 
 _RANGE_RE = re.compile(r"\(([+-]?\d+(?:\.\d+)?)[\u2012\u2013\u2014\u2015-]([+-]?\d+(?:\.\d+)?)\)")
 _SINGLE_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)")
@@ -25,6 +26,12 @@ _CANONICAL_FAMILY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"MovementVelocity$", re.I), "move_speed"),
     (re.compile(r"Spirit$", re.I), "spirit"),
     (re.compile(r"CastSpeed$", re.I), "cast_speed"),
+    (re.compile(r"FireDamagePercentage$", re.I), "fire_pct"),
+    (re.compile(r"ColdDamagePercentage$", re.I), "cold_pct"),
+    (re.compile(r"LightningDamagePercentage$", re.I), "ltng_pct"),
+    (re.compile(r"IncreasedChaosDamage$", re.I), "chaos_pct"),
+    (re.compile(r"SpellDamage$", re.I), "spelldamage"),
+    (re.compile(r"LifeRegeneration$", re.I), "life_regen"),
 ]
 
 _REPLACING_ESSENCE_PREFIXES = (
@@ -35,7 +42,34 @@ _REPLACING_ESSENCE_PREFIXES = (
     "Essence of Insanity",
     "Essence of the Abyss",
     "Essence of the Breach",
+    *SANGUAR_ESSENCES.keys(),
 )
+
+# PoE 2 1.0.1 jewellery mod range buffs (old (lo, hi) -> new (lo, hi)) and weight multipliers.
+_PATCH_1_0_1_RING_DMG_PCT_RANGES: dict[tuple[int, int], tuple[int, int]] = {
+    (8, 12): (12, 14),    # T6 / Searing, Bitter, Charged, Impure
+    (13, 17): (15, 18),   # T5 / Sizzling, Biting, Hissing, Tainted
+    (18, 22): (19, 23),   # T4 / Blistering, Alpine, Bolting, Clouded
+    (23, 28): (24, 28),   # T3 / Cauterising, Snowy, Coursing, Darkened
+}
+
+_PATCH_1_0_1_AMULET_SPELL_DMG_RANGES: dict[tuple[int, int], tuple[int, int]] = {
+    (9, 14): (14, 18),    # Apprentice's
+    (15, 20): (19, 23),   # Adept's
+    (21, 26): (24, 28),   # Scholar's
+    (27, 32): (29, 34),   # Professor's
+    (33, 38): (35, 41),   # Occultist's
+    (39, 45): (42, 48),   # Incanter's
+}
+
+_RING_ELE_CHAOS_PCT_FAMILIES = frozenset({
+    "fire_pct", "cold_pct", "ltng_pct", "chaos_pct",
+    "firedamagepercentage", "colddamagepercentage",
+    "lightningdamagepercentage", "increasedchaosdamage",
+})
+_AMULET_SPELL_DMG_FAMILIES = frozenset({"spelldamage", "spell_damage"})
+_CAST_SPEED_FAMILIES = frozenset({"cast_speed", "increasedcastspeed"})
+_LIFE_REGEN_FAMILIES = frozenset({"life_regen", "liferegeneration"})
 
 
 def _parse_bounds(text: str) -> tuple[int, int]:
@@ -93,6 +127,18 @@ def _canonical_family(raw_family: str, text: str, side: str | None = None) -> st
         return "spirit"
     if re.search(r"increased cast speed$", low):
         return "cast_speed"
+    if re.search(r"increased fire damage$", low):
+        return "fire_pct"
+    if re.search(r"increased cold damage$", low):
+        return "cold_pct"
+    if re.search(r"increased lightning damage$", low):
+        return "ltng_pct"
+    if re.search(r"increased chaos damage$", low):
+        return "chaos_pct"
+    if re.search(r"increased spell damage$", low):
+        return "spelldamage"
+    if "life regeneration per second" in low:
+        return "life_regen"
     if "increased rarity of items found" in low:
         if side == "prefix" or "prefix" in raw_family.lower():
             return "rarity_p"
@@ -133,7 +179,73 @@ def _infer_tags(text: str) -> list[str]:
     return tags
 
 
-def poe2db_slot_to_pool_dict(slot_data: dict[str, Any], slot_name: str = "PoE2 1.0 Slot") -> dict[str, Any]:
+def apply_patch_1_0_1_adjustments(
+    pool_dict: dict[str, Any],
+    slot_name: str | None = None,
+) -> dict[str, Any]:
+    """Return an idempotent copy of `pool_dict` with PoE 2 1.0.1 jewellery mod buffs applied.
+
+    Applies verified 1.0.1 patch-note changes to pre-1.0.1 dynamic JSON pools (e.g. cached
+    1.0 ``poe2db`` exports) without mutating the input dict or double-scaling if already
+    applied (guarded by ``_patch_1_0_1_applied``):
+    - **Ring:** ``% increased Fire/Cold/Lightning/Chaos Damage`` ranges buffed
+      (``12-14``, ``15-18``, ``19-23``, ``24-28``) and weights ``+50%``; ``Cast Speed``
+      weights ``+25%``; ``Life Regeneration`` weights ``-20%``.
+    - **Amulet:** ``% increased Spell Damage`` ranges buffed (``14-18`` up to ``42-48``);
+      ``Cast Speed`` weights ``+25%``; ``Life Regeneration`` weights ``-20%``.
+    """
+    out = copy.deepcopy(pool_dict)
+    if out.get("_patch_1_0_1_applied"):
+        return out
+
+    slot = classify_item_slot(slot_name or out.get("slot") or "")
+    if slot == "ring":
+        for fam in out.get("prefixes", []):
+            if fam.get("family") in _RING_ELE_CHAOS_PCT_FAMILIES:
+                for t in fam.get("tiers", []):
+                    key = (int(t[2]), int(t[3]))
+                    if key in _PATCH_1_0_1_RING_DMG_PCT_RANGES:
+                        t[2], t[3] = _PATCH_1_0_1_RING_DMG_PCT_RANGES[key]
+                    if t[4] > 0:
+                        t[4] = max(1, int(round(float(t[4]) * 1.5)))
+        for fam in out.get("suffixes", []):
+            fn = fam.get("family")
+            if fn in _CAST_SPEED_FAMILIES:
+                for t in fam.get("tiers", []):
+                    if t[4] > 0:
+                        t[4] = max(1, int(round(float(t[4]) * 1.25)))
+            elif fn in _LIFE_REGEN_FAMILIES:
+                for t in fam.get("tiers", []):
+                    if t[4] > 0:
+                        t[4] = max(1, int(round(float(t[4]) * 0.8)))
+    elif slot == "amulet":
+        for fam in out.get("prefixes", []):
+            if fam.get("family") in _AMULET_SPELL_DMG_FAMILIES:
+                for t in fam.get("tiers", []):
+                    key = (int(t[2]), int(t[3]))
+                    if key in _PATCH_1_0_1_AMULET_SPELL_DMG_RANGES:
+                        t[2], t[3] = _PATCH_1_0_1_AMULET_SPELL_DMG_RANGES[key]
+        for fam in out.get("suffixes", []):
+            fn = fam.get("family")
+            if fn in _CAST_SPEED_FAMILIES:
+                for t in fam.get("tiers", []):
+                    if t[4] > 0:
+                        t[4] = max(1, int(round(float(t[4]) * 1.25)))
+            elif fn in _LIFE_REGEN_FAMILIES:
+                for t in fam.get("tiers", []):
+                    if t[4] > 0:
+                        t[4] = max(1, int(round(float(t[4]) * 0.8)))
+
+    out["_patch_1_0_1_applied"] = True
+    return out
+
+
+def poe2db_slot_to_pool_dict(
+    slot_data: dict[str, Any],
+    slot_name: str = "PoE2 1.0.1 Slot",
+    *,
+    apply_1_0_1: bool = False,
+) -> dict[str, Any]:
     """Convert one slot entry from a `poe2db_1_0.json` ModsView cache into a `Pool` dict."""
     out: dict[str, Any] = {
         "slot": slot_name,
@@ -214,9 +326,9 @@ def poe2db_slot_to_pool_dict(slot_data: dict[str, Any], slot_name: str = "PoE2 1
             "text": txt,
             "tags": _infer_tags(txt),
             "replaces": replaces,
-            # Only replacing Essences/Alloys occupy the 1-crafted-mod slot; Lesser/Normal/Greater
-            # upgrade Magic->Rare without blocking subsequent Perfect/Corrupted Essences.
-            "crafted": replaces,
+            # PoE 2 1.0 / 1.0.1: ALL Essences (Lesser/Normal/Greater/Perfect/Corrupted/Sanguar)
+            # and Verisium Alloys stamp { Crafted } and consume the 1/1 Crafted mod cap.
+            "crafted": True,
         }
     for bm in slot_data.get("bloodmark", []):
         txt = str(bm.get("str", "")).strip()
@@ -232,13 +344,13 @@ def poe2db_slot_to_pool_dict(slot_data: dict[str, Any], slot_name: str = "PoE2 1
             "hi": hi,
             "family": _canonical_family(txt, txt, side="suffix"),
         })
-    return out
+    return apply_patch_1_0_1_adjustments(out, slot_name) if apply_1_0_1 else out
 
 
-def load_poe2db_pool(json_path: str, slot_name: str) -> Pool:
+def load_poe2db_pool(json_path: str, slot_name: str, *, apply_1_0_1: bool = False) -> Pool:
     """Load `slot_name` directly from a cached `poe2db_1_0.json` file into a `Pool`."""
     with open(json_path, encoding="utf-8") as f:
         data = json.load(f)
     if slot_name not in data:
         raise KeyError(f"slot {slot_name!r} not in {json_path}; available: {sorted(data)}")
-    return Pool(poe2db_slot_to_pool_dict(data[slot_name], slot_name))
+    return Pool(poe2db_slot_to_pool_dict(data[slot_name], slot_name, apply_1_0_1=apply_1_0_1))
