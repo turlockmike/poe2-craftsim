@@ -792,7 +792,7 @@ def evaluate_expr(expr: str, feats: dict[str, Any]) -> bool:
     try:
         return bool(eval(expr, {"__builtins__": {}}, dict(feats)))
     except Exception as e:
-        raise SystemExit(f"bad expression {expr!r}: {e}")
+        raise SystemExit(f"bad expression {expr!r}: {e}") from e
 
 
 class Valuer:

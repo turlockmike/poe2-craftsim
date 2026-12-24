@@ -34,3 +34,11 @@ Issues = "https://github.com/turlockmike/poe2-craftsim/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.ruff]
+line-length = 140
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E9", "F", "B", "I", "PLE"]

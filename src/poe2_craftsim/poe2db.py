@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-from .model import Pool, SANGUAR_ESSENCES, classify_item_slot
+from .model import SANGUAR_ESSENCES, Pool, classify_item_slot
 
 _RANGE_RE = re.compile(r"\(([+-]?\d+(?:\.\d+)?)[\u2012\u2013\u2014\u2015-]([+-]?\d+(?:\.\d+)?)\)")
 _SINGLE_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)")

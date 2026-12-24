@@ -95,7 +95,7 @@ def simulate(
     exit_cost: dict[str, list[float]] = {}
     exit_rev_f: dict[str, list[float]] = {}
     exit_rev_p: dict[str, list[float]] = {}
-    for c, fl, pa, rule, stage, ex_reason in rows:
+    for c, fl, pa, _rule, _stage, ex_reason in rows:
         exit_cost.setdefault(ex_reason, []).append(c)
         exit_rev_f.setdefault(ex_reason, []).append(fl)
         exit_rev_p.setdefault(ex_reason, []).append(pa)
