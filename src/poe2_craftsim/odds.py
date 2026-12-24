@@ -408,5 +408,7 @@ def _slot_craft_rules(base_name: str) -> tuple[bool, str, str, bool]:
         return False, "Preserved Rib", "Ancient Rib", False
     if slot in ("weapon", "quiver"):
         return False, "Preserved Jawbone", "Ancient Jawbone", True
+    if slot == "jewel":
+        return False, "Preserved Cranium", "Ancient Cranium", False
     # Default for synthetic ring-pool unit tests with custom base names
     return True, "Preserved Collarbone", "Ancient Collarbone", True

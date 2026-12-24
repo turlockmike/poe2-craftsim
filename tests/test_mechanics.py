@@ -100,12 +100,15 @@ class MechanicsTests(RingPoolTestCase):
         self.assertFalse(it.has_desecrated())
         self.assertEqual(len(it.mods), 5)
 
-    def test_breach_essence_40_quality_and_whittle(self):
-        recipe = {
+    def test_breach_essence_self_fracture_40_60_quality_and_guards(self):
+        """PoE 2 1.0 / 1.0.1: Essence of the Breach adds {Fractured, Crafted} +20% Max Quality (i72),
+        blocks application to already-fractured items, cannot be whittled off, and unlocks 40%/60% quality."""
+        # 1. Clean unfractured Gold Ring -> 40% quality; Breach Essence is Fractured & survives Whittling
+        recipe_clean = {
             "start": {
                 "base": "Gold Ring", "ilvl": 82, "cost": 0, "rarity": "rare",
                 "mods": [
-                    {"family": "ltng_att", "tiers": [1], "fractured": True},
+                    {"family": "ltng_att", "tiers": [1]},
                     {"family": "cold_att", "tiers": [1]},
                     {"family": "fire_res", "tiers": [1]},
                 ],
@@ -116,11 +119,35 @@ class MechanicsTests(RingPoolTestCase):
                 {"op": "whittle"},
             ],
         }
-        cr = Crafter(recipe, self.pool, self.valuer, self.prices, rng=random.Random(11))
+        cr = Crafter(recipe_clean, self.pool, self.valuer, self.prices, rng=random.Random(11))
         it = cr.craft()
-        self.assertNotIn("breach_max_quality", it.families())
+        self.assertIn("breach_max_quality", it.families())
+        breach_mod = next(m for m in it.mods if m.family == "breach_max_quality")
+        self.assertTrue(breach_mod.fractured)
+        self.assertTrue(breach_mod.crafted)
+        self.assertEqual(breach_mod.ilvl, 72)
+        self.assertEqual(it.max_quality, 40)
         self.assertEqual(it.quality, 40)
         self.assertEqual(it.quality_tag, "attack")
+        # Subsequent Forgemark / Bloodvial / Fracturing Orb blocked because item is now Fractured!
+        self.assertFalse(cr.op_forgemark(it, {"name": "Auric Gold"}))
+        self.assertFalse(cr.op_bloodvial(it, {"name": "Bloodvial of Rithva"}))
+        self.assertFalse(cr.op_fracture(it, {}))
+
+        # 2. Already-fractured ring rejects Essence of the Breach (0 cost charged)
+        it_frac = Item("Gold Ring", 82, self.pool)
+        it_frac.rarity = "rare"
+        it_frac.mods.append(Mod("ltng_att", "prefix", 1, 75, 35, "Ltng", fractured=True))
+        it_frac.mods.append(Mod("fire_res", "suffix", 1, 82, 42, "Fire"))
+        self.assertFalse(cr.op_essence(it_frac, {"name": "Essence of the Breach", "remove_side": "suffix"}))
+        self.assertEqual(it_frac.cost, 0.0)
+
+        # 3. Breach Ring (40% base) + Essence of the Breach -> 60% max quality
+        it_br = Item("Breach Ring", 82, self.pool)
+        it_br.rarity = "rare"
+        it_br.mods.append(Mod("fire_res", "suffix", 1, 82, 42, "Fire"))
+        self.assertTrue(cr.op_essence(it_br, {"name": "Essence of the Breach", "remove_side": "suffix"}))
+        self.assertEqual(it_br.max_quality, 60)
 
     def test_fracture_requires_four_fracturable_non_desecrated_mods(self):
         """PoE 2 1.0 Fracturing Orb requires >= 4 fracturable (non-desecrated, non-unrevealed) mods."""

@@ -9,6 +9,7 @@ from poe2_craftsim.model import (
     Item,
     Mod,
     Pool,
+    parse_item_text,
 )
 from poe2_craftsim.ops import Crafter
 from support import RingPoolTestCase
@@ -118,14 +119,29 @@ class Patch101Tests(RingPoolTestCase):
             self.assertTrue(any("Jawbone + Kurgal Omen" in r["action"] for r in rows), base)
 
     def test_patch_1_0_1_sanguar_essences_all_crafted_and_echoes_upfront(self):
-        """1.0.1: Sanguar/Bloodbound Essences recognized; ALL Essences (incl. Greater) stamp {Crafted} & enforce 1/1 cap; Abyssal Echoes always paid upfront."""
-        from poe2_craftsim import SANGUAR_ESSENCES, poe2db_slot_to_pool_dict
+        """1.0.1: Sanguar/Bloodbound Essences enforce exact client weapon classes & ilvl 63; ALL Essences stamp {Crafted} & enforce 1/1 cap; Abyssal Echoes always paid upfront."""
+        from poe2_craftsim import SANGUAR_ESSENCES, is_sanguar_essence_eligible, poe2db_slot_to_pool_dict
 
         self.assertIn("Essence of the Sanguar", SANGUAR_ESSENCES)
         self.assertIn("Bloodbound Essence", SANGUAR_ESSENCES)
+        self.assertEqual(SANGUAR_ESSENCES["Essence of the Sanguar"]["ilvl"], 63)
+        self.assertEqual((SANGUAR_ESSENCES["Essence of the Sanguar"]["lo"], SANGUAR_ESSENCES["Essence of the Sanguar"]["hi"]), (20, 30))
+        self.assertEqual(SANGUAR_ESSENCES["Bloodbound Essence"]["ilvl"], 63)
+        self.assertEqual((SANGUAR_ESSENCES["Bloodbound Essence"]["lo"], SANGUAR_ESSENCES["Bloodbound Essence"]["hi"]), (21, 27))
         for nm in ("Essence of the Sanguar", "Bloodbound Essence"):
             self.assertTrue(SANGUAR_ESSENCES[nm]["replaces"])
             self.assertTrue(SANGUAR_ESSENCES[nm]["crafted"])
+            self.assertNotIn("slot_mods_pending_poe2db", SANGUAR_ESSENCES[nm])
+
+        # Exact 1.0.1 weapon-class eligibility matrix
+        for base in ("Attuned Wand", "Volatile Wand", "Pyrophyte Staff", "Staves"):
+            self.assertTrue(is_sanguar_essence_eligible("Essence of the Sanguar", base), base)
+        for base in ("Tasalian Focus", "Omen Sceptre", "Quarterstaff", "One-Hand Sword", "Gold Ring"):
+            self.assertFalse(is_sanguar_essence_eligible("Essence of the Sanguar", base), base)
+        for base in ("One-Hand Sword", "Two-Hand Axe", "Dagger", "Spike Trap", "Quarterstaff", "Crossbow", "Bow", "Spear", "Flail", "Talisman"):
+            self.assertTrue(is_sanguar_essence_eligible("Bloodbound Essence", base), base)
+        for base in ("Claw", "Attuned Wand", "Pyrophyte Staff", "Omen Sceptre", "Gold Ring", "Tasalian Focus"):
+            self.assertFalse(is_sanguar_essence_eligible("Bloodbound Essence", base), base)
 
         # 1. poe2db_slot_to_pool_dict flags Sanguar Essences as replaces=True & crafted=True, and Greater Essence as crafted=True
         sample = {
@@ -133,11 +149,11 @@ class Patch101Tests(RingPoolTestCase):
             "suffix": [{"family": "FireResistance", "tiers": [{"ilvl": 74, "weight": 1000, "str": "+(41—45)% to Fire Resistance"}]}],
             "essence": [
                 {"gen": "prefix", "name": "Greater Essence of the Body", "str": "+(80—99) to maximum Life", "ilvl": 65},
-                {"gen": "suffix", "name": "Essence of the Sanguar", "str": "+(20—25)% to Fire Resistance", "ilvl": 75},
-                {"gen": "suffix", "name": "Bloodbound Essence", "str": "+(20—25)% to Cold Resistance", "ilvl": 75},
+                {"gen": "suffix", "name": "Essence of the Sanguar", "str": "Empowered Spells inflict Corrupted Blood on Hit equal to (20—30)% of Damage Dealt", "ilvl": 63},
+                {"gen": "suffix", "name": "Bloodbound Essence", "str": "Critical Hits with this weapon inflict Corrupted Blood on Hit equal to (21—27)% of Damage Dealt", "ilvl": 63},
             ],
         }
-        p = Pool(poe2db_slot_to_pool_dict(sample, "Ring"))
+        p = Pool(poe2db_slot_to_pool_dict(sample, "One-Hand Sword"))
         self.assertTrue(p.essences["Greater Essence of the Body"]["crafted"])
         self.assertFalse(p.essences["Greater Essence of the Body"]["replaces"])
         self.assertTrue(p.essences["Essence of the Sanguar"]["replaces"])
@@ -152,8 +168,8 @@ class Patch101Tests(RingPoolTestCase):
             "Bloodbound Essence": 90.0,
             "Omen of Dextral Crystallisation": 20.0,
         }
-        cr = Crafter({"start": {"base": "Gold Ring", "ilvl": 82}}, p, None, prices, rng=random.Random(5))
-        it = Item("Gold Ring", 82, p)
+        cr = Crafter({"start": {"base": "Attuned Wand", "ilvl": 82}}, p, None, prices, rng=random.Random(5))
+        it = Item("Attuned Wand", 82, p)
         it.rarity = "magic"
         it.mods.append(Mod("fire_res", "suffix", 1, 74, 42, "Fire Res"))
         self.assertTrue(cr.op_essence(it, {"name": "Greater Essence of the Body"}))
@@ -164,13 +180,29 @@ class Patch101Tests(RingPoolTestCase):
         self.assertFalse(cr.op_essence(it, {"name": "Essence of the Sanguar"}))
         self.assertEqual(it.cost, cost_before)
 
-        # On a clean Rare (no crafted mod), Essence of the Sanguar / Bloodbound Essence swaps a mod and stamps crafted=True
-        it_clean = Item("Gold Ring", 82, p)
+        # Illegal slot rejected with 0 cost: Bloodbound Essence on Gold Ring & Attuned Wand; Sanguar on Sword
+        for bad_base, bad_ess in (("Gold Ring", "Bloodbound Essence"), ("Attuned Wand", "Bloodbound Essence"), ("One-Hand Sword", "Essence of the Sanguar")):
+            it_bad = Item(bad_base, 82, p)
+            it_bad.rarity = "rare"
+            it_bad.mods.append(Mod("life", "prefix", 1, 74, 110, "Life"))
+            self.assertFalse(cr.op_essence(it_bad, {"name": bad_ess}), (bad_base, bad_ess))
+            self.assertEqual(it_bad.cost, 0.0)
+
+        # On a clean Rare One-Hand Sword, Bloodbound Essence swaps a mod and stamps crafted=True
+        it_clean = Item("One-Hand Sword", 82, p)
         it_clean.rarity = "rare"
         it_clean.mods.append(Mod("life", "prefix", 1, 74, 110, "Life"))
         self.assertTrue(cr.op_essence(it_clean, {"name": "Bloodbound Essence"}))
         self.assertTrue(it_clean.has_crafted())
-        self.assertIn("cold_res", it_clean.families())
+        self.assertTrue(any(m.crafted and 21 <= m.value <= 27 for m in it_clean.mods))
+
+        # On a clean Rare Attuned Wand, Essence of the Sanguar succeeds
+        it_wand = Item("Attuned Wand", 82, p)
+        it_wand.rarity = "rare"
+        it_wand.mods.append(Mod("life", "prefix", 1, 74, 110, "Life"))
+        self.assertTrue(cr.op_essence(it_wand, {"name": "Essence of the Sanguar"}))
+        self.assertTrue(it_wand.has_crafted())
+        self.assertTrue(any(m.crafted and 20 <= m.value <= 30 for m in it_wand.mods))
 
         # 3. Omen of Abyssal Echoes is ALWAYS consumed upfront on reveal — even on a 100% first-offer hit!
         echo_pool = Pool({
@@ -290,6 +322,283 @@ class Patch101Tests(RingPoolTestCase):
         ])
         self.assertEqual(ap.find_family("cast_speed")[1]["tiers"][0][4], 1000)
         self.assertEqual(ap.find_family("life_regen")[1]["tiers"][0][4], 800)
+
+    def test_patch_1_0_1_ring_pool_gamepack_parity(self):
+        """Reconciled data/ring_pool.json matches PoE2 1.0.1 Mods.datc64 + Essences.datc64 + BaseItemTypes.datc64."""
+        # 1. Reconciled Life T4-T1, Accuracy T8-T6, Mana Regen T2 ilvl, 2-tier Leech, Kill-gain, Desecrated, Bases
+        _, life = self.pool.find_family("life")
+        self.assertEqual([t[2:4] for t in life["tiers"][-4:]], [[60, 79], [80, 99], [100, 119], [120, 139]])
+        _, acc = self.pool.find_family("accuracy")
+        self.assertEqual([t[2:4] for t in acc["tiers"][:3]], [[11, 32], [33, 60], [61, 84]])
+        _, mreg = self.pool.find_family("mana_regen")
+        self.assertEqual(mreg["tiers"][-2][1], 55)
+        _, ll = self.pool.find_family("life_leech")
+        self.assertEqual(ll["tiers"], [[2, 21, 6, 7, 1000], [1, 38, 7, 8, 1000]])
+        _, ml = self.pool.find_family("mana_leech")
+        self.assertEqual(ml["tiers"], [[2, 21, 5, 6, 1000], [1, 38, 6, 7, 1000]])
+        _, lk = self.pool.find_family("life_kill")
+        self.assertEqual(lk["tiers"][-1], [1, 55, 41, 53, 750])
+        _, mk = self.pool.find_family("mana_kill")
+        self.assertEqual(mk["tiers"][-1], [1, 56, 21, 27, 750])
+
+        # 2. Ring Essences: Greater/Perfect Body are NOT Ring essences; Insulation/Thawing/Grounding are 31-35%;
+        #    Infinite rolls str/dex/int (25-27, i55); Swift Alloy i45; Breach i72 fractured; Mind/Hysteria/Alloys present
+        self.assertNotIn("Greater Essence of the Body", self.pool.essences)
+        self.assertNotIn("Perfect Essence of the Body", self.pool.essences)
+        self.assertIn("Essence of the Body", self.pool.essences)
+        self.assertEqual(self.pool.essences["Greater Essence of Insulation"]["lo"], 31)
+        self.assertEqual(self.pool.essences["Greater Essence of Insulation"]["hi"], 35)
+        self.assertEqual(self.pool.essences["Greater Essence of the Infinite"]["outcomes"], ["str", "dex", "int"])
+        self.assertEqual(self.pool.essences["Swift Alloy"]["ilvl"], 45)
+        self.assertTrue(self.pool.essences["Essence of the Breach"]["fractured"])
+        self.assertEqual(self.pool.essences["Essence of the Breach"]["ilvl"], 72)
+        for nm in ("Perfect Essence of the Mind", "Essence of Hysteria", "Runic Alloy", "Sovereign Alloy"):
+            self.assertIn(nm, self.pool.essences)
+
+        # Multi-outcome Greater Essence of the Infinite rolls str, dex, or int cleanly
+        it_inf = Item("Gold Ring", 82, self.pool)
+        it_inf.rarity = "magic"
+        it_inf.mods.append(Mod("str", "suffix", 1, 74, 32, "+# Str"))
+        cr = Crafter({"start": {"base": "Gold Ring", "ilvl": 82}}, self.pool, None, self.prices, rng=random.Random(3))
+        self.assertTrue(cr.op_essence(it_inf, {"name": "Greater Essence of the Infinite"}))
+        added_attr = [m for m in it_inf.mods if m.crafted][0]
+        self.assertIn(added_attr.family, ("dex", "int"))
+        self.assertTrue(25 <= added_attr.value <= 27)
+
+        # 3. Ring Desecrated & Bloodmarks & Special Bases
+        self.assertEqual(self.pool.desecrated["ulaman"]["prefix"][1][2:4], [20, 30])
+        self.assertEqual(self.pool.desecrated["amanamu"]["prefix"][2][2:4], [20, 30])
+        self.assertEqual(self.pool.desecrated["kurgal"]["prefix"][1][2:4], [20, 30])
+        self.assertEqual(len(self.pool.raw["bloodmarks"]), 5)
+        self.assertEqual(Item("Gloam Ring", 82, self.pool).max_affixes("rare"), (2, 4))
+        self.assertEqual(Item("Penumbra Ring", 82, self.pool).max_affixes("rare"), (5, 1))
+        self.assertEqual(Item("Tenebrous Ring", 82, self.pool).max_affixes("rare"), (1, 5))
+        self.assertEqual(Item("Refined Breach Ring", 82, self.pool).max_quality, 45)
+
+    def test_patch_1_0_1_forgemark_bounds_sanguar_upgrade_and_multi_veil_bloodvial(self):
+        """ConquerorsCurrencyTypes.datc64: Base Forgemark max_ilvl=64, Sanguar upgrade max_ilvl=35 (+1 tier),
+        slot guards, Desecrated-tag reset, multi-veil Forgemark+Bloodvial reveal, Amulet Rithva/Sevira tag separation, Jewels."""
+        from poe2_craftsim import FORGEMARK_RULES, is_bloodvial_eligible, is_forgemark_eligible
+
+        self.assertEqual(FORGEMARK_RULES["Scarlet Hide"]["max_ilvl"], 64)
+        self.assertEqual(FORGEMARK_RULES["Sanguar Oil"]["max_ilvl"], 35)
+        self.assertTrue(is_forgemark_eligible("Auric Gold", "Gold Ring"))
+        self.assertFalse(is_forgemark_eligible("Incurable Hide", "Gold Ring"))
+        self.assertTrue(is_forgemark_eligible("Incurable Hide", "Heavy Belt"))
+        self.assertTrue(is_forgemark_eligible("Raw Bloodstone", "Ruby Jewel"))
+        self.assertTrue(is_bloodvial_eligible("Bloodstone of Sevira", "Sapphire Jewel"))
+
+        prices = {
+            "Vermilion Gold": 2.0, "Auric Gold": 55.0, "Eternal Gold": 350.0,
+            "Sanguar Oil": 15.0, "Bloodvial of Rithva": 50.0, "Bloodvial of Sevira": 60.0,
+        }
+        cr = Crafter({"start": {"base": "Gold Ring", "ilvl": 82}}, self.pool, None, prices, rng=random.Random(19))
+
+        # 1. Base Forgemark (Vermilion Gold) rejected on ilvl 82, accepted on ilvl 64; Hide rejected on Ring
+        it82 = Item("Gold Ring", 82, self.pool)
+        it82.rarity = "rare"
+        it82.mods.append(Mod("life", "prefix", 3, 38, 85, "Life"))
+        self.assertFalse(cr.op_forgemark(it82, {"name": "Vermilion Gold"}))
+        self.assertFalse(cr.op_forgemark(it82, {"name": "Incurable Hide"}))
+        self.assertEqual(it82.cost, 0.0)
+
+        it64 = Item("Gold Ring", 64, self.pool)
+        it64.rarity = "rare"
+        it64.mods.append(Mod("life", "prefix", 3, 38, 85, "Life"))
+        self.assertTrue(cr.op_forgemark(it64, {"name": "Vermilion Gold"}))
+        self.assertTrue(it64.has_fractured())
+
+        # 2. Sanguar Oil (Upgrading Forgemark) requires ilvl <= 35, upgrades chosen mod +1 tier (even above ilvl 35!) and fractures
+        self.assertFalse(cr.op_forgemark(it82, {"name": "Sanguar Oil"}))
+        it35 = Item("Gold Ring", 35, self.pool)
+        it35.rarity = "rare"
+        it35.mods.append(Mod("life", "prefix", 4, 33, 65, "+# to maximum Life"))
+        self.assertTrue(cr.op_forgemark(it35, {"name": "Sanguar Oil", "target_family": "life"}))
+        up_mod = next(m for m in it35.mods if m.family == "life")
+        self.assertEqual(up_mod.tier, 3)
+        self.assertEqual(up_mod.ilvl, 38)  # upgraded past ilvl 35 cap!
+        self.assertTrue(up_mod.fractured)
+
+        # 3. Forgemark veiling a revealed Desecrated mod clears the Desecrated tag; multi-veil Forgemark + Bloodvial reveal together!
+        it_mv = Item("Gold Ring", 82, self.pool)
+        it_mv.rarity = "rare"
+        it_mv.mods.append(Mod("life", "prefix", 2, 46, 110, "Life", desecrated=True))
+        it_mv.mods.append(Mod("fire_res", "suffix", 1, 82, 42, "Fire"))
+        it_mv.mods.append(Mod("cold_res", "suffix", 2, 71, 38, "Cold"))
+        self.assertTrue(it_mv.has_desecrated())
+        self.assertTrue(cr.op_forgemark(it_mv, {"name": "Auric Gold", "target_family": "life", "unrevealed_only": True}))
+        self.assertFalse(it_mv.has_desecrated())  # Desecrated tag cleared!
+        self.assertTrue(cr.op_bloodvial(it_mv, {"name": "Bloodvial of Rithva", "target_family": "cold_res", "unrevealed_only": True}))
+        # Second Bloodvial blocked (max 1 Bloodmark per item)
+        self.assertFalse(cr.op_bloodvial(it_mv, {"name": "Bloodvial of Rithva", "target_family": "fire_res", "unrevealed_only": True}))
+        self.assertTrue(cr.op_reveal_forgemark(it_mv, {}))
+        self.assertEqual(len([m for m in it_mv.mods if m.fractured]), 2)
+        self.assertTrue(any("conquerors_maraketh_mod" in m.tags for m in it_mv.mods))
+
+        # 4. Amulet Bloodvial tag filtering: Rithva rolls ONLY maraketh, Sevira rolls ONLY vampire
+        am_pool = Pool({
+            "prefixes": [],
+            "suffixes": [{"family": "fire_res", "text": "+#% Fire", "tags": ["fire"], "tiers": [[1, 82, 41, 45, 1000]]}],
+            "bloodmarks": [
+                {"side": "suffix", "ilvl": 65, "weight": 1, "family": "bm_rithva", "text": "Rithva Mod", "lo": 5, "hi": 10, "tags": ["conquerors_maraketh_mod"]},
+                {"side": "suffix", "ilvl": 65, "weight": 1, "family": "bm_sevira", "text": "Sevira Mod", "lo": 1, "hi": 1, "tags": ["conquerors_vampire_mod"]},
+            ],
+        })
+        cr_am = Crafter({"start": {"base": "Solar Amulet", "ilvl": 82}}, am_pool, None, prices, rng=random.Random(1))
+        it_r = Item("Solar Amulet", 82, am_pool)
+        it_r.rarity = "rare"
+        it_r.mods.append(Mod("fire_res", "suffix", 1, 82, 42, "Fire"))
+        self.assertTrue(cr_am.op_bloodvial(it_r, {"name": "Bloodvial of Rithva"}))
+        self.assertEqual(it_r.mods[0].family, "bm_rithva")
+
+        it_s = Item("Solar Amulet", 82, am_pool)
+        it_s.rarity = "rare"
+        it_s.mods.append(Mod("fire_res", "suffix", 1, 82, 42, "Fire"))
+        self.assertTrue(cr_am.op_bloodvial(it_s, {"name": "Bloodvial of Sevira"}))
+        self.assertEqual(it_s.mods[0].family, "bm_sevira")
+
+    def test_patch_1_0_1_flux_crafted_guard_gnawed_lord_and_catalysts_and_special_bases(self):
+        """op_flux ignores crafted resists & uses exact 8->6 tier map; Gnawed blocks Lord Omens; 13 Jewellery + 13 Refined Catalysts; Lament/Jewel caps & Astrid's Creativity."""
+        from poe2_craftsim import REFINED_CATALYST_TAG_MAP, classify_item_slot
+        from poe2_craftsim.model import CATALYST_TAG_MAP
+        from poe2_craftsim.odds import _slot_craft_rules
+
+        # 1. All 13 Jewellery + 13 Refined Catalysts (incl. Necrotic -> minion)
+        self.assertEqual(len(CATALYST_TAG_MAP), 13)
+        self.assertEqual(CATALYST_TAG_MAP["Necrotic Catalyst"], "minion")
+        self.assertEqual(len(REFINED_CATALYST_TAG_MAP), 13)
+        self.assertEqual(REFINED_CATALYST_TAG_MAP["Refined Necrotic Catalyst"], "minion")
+        parsed_min = parse_item_text("Rarity: Rare\nTest\nGold Ring\n--------\nQuality (Minion Modifiers): +20%\nItem Level: 82\n", self.pool)
+        self.assertEqual(parsed_min.quality_tag, "minion")
+
+        # 2. op_flux ignores (crafted) resists & maps Ele Res T4/T5->Chaos T3 and T2/T3->Chaos T2
+        cr = Crafter({"start": {"base": "Gold Ring", "ilvl": 82}}, self.pool, None, {"Void Flux": 17.0, "Gnawed Collarbone": 2.0, "Omen of the Sovereign": 5.0}, rng=random.Random(1))
+        it_crafted = Item("Gold Ring", 82, self.pool)
+        it_crafted.rarity = "rare"
+        it_crafted.mods.append(Mod("fire_res", "suffix", 3, 60, 33, "+#% Fire", crafted=True))
+        self.assertFalse(cr.op_flux(it_crafted, {"name": "Void Flux"}))
+        self.assertEqual(it_crafted.cost, 0.0)
+
+        for ele_tier, expected_chaos_tier in ((1, 1), (2, 2), (3, 2), (4, 3), (5, 3), (6, 4), (7, 5), (8, 6)):
+            it_f = Item("Gold Ring", 82, self.pool)
+            it_f.rarity = "rare"
+            cr.add_specified(it_f, {"family": "fire_res", "tiers": [ele_tier]})
+            self.assertTrue(cr.op_flux(it_f, {"name": "Void Flux"}))
+            self.assertEqual(it_f.mods[0].tier, expected_chaos_tier, f"Ele T{ele_tier}")
+
+        # 3. Gnawed bone blocks Abyssal Lord Omens (AbyssBenchTicketTypes.datc64 allows_lord_omens=False)
+        it_gn = Item("Gold Ring", 60, self.pool)
+        it_gn.rarity = "rare"
+        self.assertFalse(cr.op_desecrate(it_gn, {"bone": "Gnawed Collarbone", "side": "suffix", "pool": "ulaman", "pool_omen": "Omen of the Sovereign"}))
+
+        # 4. Special base caps: Lament Amulet (2P/3S), Jewels (2P/2S, Preserved Cranium, no Catalysts/Lords), Astrid's Creativity (max_crafted=2)
+        self.assertEqual(Item("Lament Amulet", 82, self.pool).max_affixes("rare"), (2, 3))
+        self.assertEqual(classify_item_slot("Ruby Ring"), "ring")
+        self.assertEqual(classify_item_slot("Ruby Jewel"), "jewel")
+        self.assertEqual(classify_item_slot("Time-Lost Diamond"), "jewel")
+        self.assertEqual(Item("Ruby Jewel", 82, self.pool).max_affixes("rare"), (2, 2))
+        self.assertEqual(_slot_craft_rules("Sapphire Jewel"), (False, "Preserved Cranium", "Ancient Cranium", False))
+        it_astrid = Item("Gold Ring", 82, self.pool)
+        it_astrid.rarity = "rare"
+        it_astrid.max_crafted = 2
+        it_astrid.mods.append(Mod("life", "prefix", 0, 38, 90, "Life", crafted=True))
+        self.assertFalse(it_astrid.has_crafted())
+        it_astrid.mods.append(Mod("fire_res", "suffix", 0, 60, 33, "Fire", crafted=True))
+        self.assertTrue(it_astrid.has_crafted())
+
+    def test_patch_1_0_1_poe2db_per_tier_tags_double_scale_guard_and_flat_bounds(self):
+        """CS-002: poe2db_slot_to_pool_dict preserves exact per-tier ImplicitTags (incl. empty []), normalizes defences->defence,
+        preserves Desecrated lord factions, parses single+range flat damage, handles multi-outcome Essences & Breach self-fracture,
+        maps Sceptre Puppet Master, and never double-scales already-reconciled 1.0.1 weights."""
+        from poe2_craftsim import apply_patch_1_0_1_adjustments, poe2db_slot_to_pool_dict
+        from poe2_craftsim.poe2db import _parse_bounds
+
+        # 1. Single-number + range flat damage average (`Adds 1 to (4—6)` -> avg `(2, 4)`)
+        self.assertEqual(_parse_bounds("Adds 1 to (4\u20146) Lightning Damage to Attacks"), (2, 4))
+        self.assertEqual(_parse_bounds("Adds (25\u201429) to (37\u201445) Fire Damage to Attacks"), (31, 37))
+
+        # 2. Amulet per-tier tags (even empty `[]` on +Projectile/+Trap!), Ring already-1.0.1 weight double-scale guard
+        amulet_reconciled = {
+            "prefix": [
+                {"family": "IncreasedEvasionRating", "tags": ["defences", "evasion"], "tiers": [
+                    {"ilvl": 70, "weight": 1000, "str": "+(203\u2014233) to Evasion Rating"},
+                ]},
+            ],
+            "suffix": [
+                {"family": "IncreaseSocketedGemLevel", "tags": ["caster", "gem"], "tiers": [
+                    {"ilvl": 75, "weight": 50, "str": "+3 to Level of all Spell Skills", "tags": ["caster", "gem"]},
+                    {"ilvl": 75, "weight": 50, "str": "+3 to Level of all Minion Skills", "tags": ["minion", "gem"]},
+                    {"ilvl": 75, "weight": 50, "str": "+3 to Level of all Melee Skills", "tags": ["attack"]},
+                    {"ilvl": 75, "weight": 50, "str": "+3 to Level of all Projectile Skills", "tags": []},
+                    {"ilvl": 75, "weight": 50, "str": "+3 to Level of all Trap Skills", "tags": []},
+                ]},
+                {"family": "IncreasedCastSpeed", "tags": ["caster", "speed"], "tiers": [
+                    {"ilvl": 66, "weight": 1000, "weight_source": "craftofexile_patch_1_0_1_plus25pct", "str": "(21\u201424)% increased Cast Speed"},
+                ]},
+                {"family": "LifeRegeneration", "tags": ["life"], "tiers": [
+                    {"ilvl": 75, "weight": 800, "weight_source": "poe2db_patch_1_0_1_minus20pct", "str": "(29.1\u201433) Life Regeneration per second"},
+                ]},
+            ],
+            "desecrated_suffix": [
+                {"ilvl": 65, "weight": 1, "weight_known": False, "lord": "of Ulaman", "tags": ["ulaman_mod", "speed"], "family": "IncreasedSpeed", "str": "(3\u20146)% increased Skill Speed"},
+                {"ilvl": 65, "weight": 1, "weight_known": False, "lord": "of Kurgal", "tags": ["kurgal_mod"], "family": "CooldownRecovery", "str": "(8\u201412)% increased Cooldown Recovery Rate"},
+            ],
+            "essence": [
+                {"gen": "prefix", "name": "Essence of the Breach", "ilvl": 72, "str": "+20% to Maximum Quality", "tags": []},
+                {"gen": "suffix", "name": "Greater Essence of the Infinite", "family": "Strength", "ilvl": 55, "str": "+(25\u201427) to Strength, Dexterity or Intelligence", "tags": ["attribute"]},
+                {"gen": "suffix", "name": "Greater Essence of the Infinite", "family": "Dexterity", "ilvl": 55, "str": "+(25\u201427) to Strength, Dexterity or Intelligence", "tags": ["attribute"]},
+                {"gen": "suffix", "name": "Greater Essence of the Infinite", "family": "Intelligence", "ilvl": 55, "str": "+(25\u201427) to Strength, Dexterity or Intelligence", "tags": ["attribute"]},
+            ],
+        }
+        am_dict = poe2db_slot_to_pool_dict(amulet_reconciled, "Amulet", apply_1_0_1=True)
+        # Double-scale guard: calling apply_patch_1_0_1_adjustments again (even without flag) MUST NOT rescale 1000/800!
+        am_no_flag = dict(am_dict)
+        am_no_flag.pop("_patch_1_0_1_applied", None)
+        am_again = apply_patch_1_0_1_adjustments(am_no_flag, "Amulet")
+        ap = Pool(am_again)
+        self.assertEqual(ap.find_family("cast_speed")[1]["tiers"][0][4], 1000)
+        self.assertEqual(ap.find_family("life_regen")[1]["tiers"][0][4], 800)
+        # Exact per-tier tags preserved (including empty [] on Projectile & Trap!)
+        self.assertEqual(ap.family_tags("gem_level_spell"), {"caster", "gem"})
+        self.assertEqual(ap.family_tags("gem_level_minion"), {"minion", "gem"})
+        self.assertEqual(ap.family_tags("gem_level_melee"), {"attack"})
+        self.assertEqual(ap.family_tags("gem_level_projectile"), set())
+        self.assertEqual(ap.family_tags("gem_level_trap"), set())
+        # `defences` normalized to `defence` for Carapace Catalyst
+        self.assertIn("defence", ap.family_tags("increasedevasionrating"))
+        # Desecrated lord factions preserved
+        self.assertEqual(len(ap.desecrated["ulaman"]["suffix"]), 1)
+        self.assertEqual(len(ap.desecrated["kurgal"]["suffix"]), 1)
+        # Essence of the Breach & multi-outcome Essence of the Infinite
+        self.assertTrue(ap.essences["Essence of the Breach"]["fractured"])
+        self.assertEqual(ap.essences["Essence of the Breach"]["max_quality_bonus"], 20)
+        self.assertEqual(ap.essences["Greater Essence of the Infinite"]["outcomes"], ["strength", "dexterity", "intelligence"])
+
+        # 3. Ring already-reconciled weights (750/1250/800) never double-scaled even without _patch_1_0_1_applied flag
+        ring_already = {
+            "slot": "Ring",
+            "prefixes": [{"family": "fire_pct", "text": "#% Fire", "tags": ["fire", "elemental"], "tiers": [[1, 75, 35, 40, 750]]}],
+            "suffixes": [
+                {"family": "cast_speed", "text": "#% Cast", "tags": ["caster", "speed"], "tiers": [[1, 60, 19, 20, 1250]]},
+                {"family": "life_regen", "text": "# Regen", "tags": ["life"], "tiers": [[1, 47, 13, 18, 800]]},
+            ],
+        }
+        r_after = apply_patch_1_0_1_adjustments(ring_already, "Ring")
+        self.assertEqual(r_after["prefixes"][0]["tiers"][0][4], 750)
+        self.assertEqual(r_after["suffixes"][0]["tiers"][0][4], 1250)
+        self.assertEqual(r_after["suffixes"][1]["tiers"][0][4], 800)
+
+        # 4. Sceptre Puppet Master canonical family mapping
+        sceptre_slot = {
+            "prefix": [],
+            "suffix": [{"family": "MinionGainPuppetMasterOnCommand", "tags": ["minion"], "tiers": [
+                {"ilvl": 55, "weight": 1, "str": "(20\u201435)% chance to gain Puppet Master on Command Skill"},
+                {"ilvl": 75, "weight": 1, "str": "(36\u201450)% chance to gain Puppet Master on Command Skill"},
+            ]}],
+        }
+        sp = Pool(poe2db_slot_to_pool_dict(sceptre_slot, "Sceptre"))
+        self.assertEqual(sp.find_family("puppet_master_chance")[0], "suffix")
+        self.assertEqual(len(sp.find_family("puppet_master_chance")[1]["tiers"]), 2)
 
 
 if __name__ == "__main__":

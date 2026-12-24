@@ -27,67 +27,200 @@ CURRENCY_MIN_ILVL: dict[str, int] = {
 # Gnawed Rib / Collarbone / Jawbone can only be applied to items of item level <= 64.
 GNAWED_BONE_MAX_ILVL: int = 64
 
-# PoE 2 1.0.1 Bloodvial slot eligibility and item-level gates.
-# Patch 1.0.1 expanded Bloodvial of Eldra to Shields, Foci, and Bucklers, and fixed
-# Sceptres with "Bloodmarked by Komaki" not being Reforgeable.
+# PoE 2 1.0.1 Forgemark slot eligibility, item-level bounds, and upgrade rules
+# (verified against ConquerorsCurrencyTypes.datc64).
+FORGEMARK_RULES: dict[str, dict[str, Any]] = {
+    "Scarlet Hide": {
+        "slots": frozenset({"body_armour", "helmet", "gloves", "boots", "shield", "focus", "buckler", "belt"}),
+        "min_ilvl": 0,
+        "max_ilvl": 64,
+        "upgrading": False,
+    },
+    "Incurable Hide": {
+        "slots": frozenset({"body_armour", "helmet", "gloves", "boots", "shield", "focus", "buckler", "belt"}),
+        "min_ilvl": 35,
+        "max_ilvl": 0,
+        "upgrading": False,
+    },
+    "Undying Hide": {
+        "slots": frozenset({"body_armour", "helmet", "gloves", "boots", "shield", "focus", "buckler", "belt"}),
+        "min_ilvl": 50,
+        "max_ilvl": 0,
+        "upgrading": False,
+    },
+    "Sanguar Thread": {
+        "slots": frozenset({"body_armour", "helmet", "gloves", "boots", "shield", "focus", "buckler", "belt"}),
+        "min_ilvl": 0,
+        "max_ilvl": 35,
+        "upgrading": True,
+    },
+    "Vermilion Gold": {
+        "slots": frozenset({"amulet", "ring", "belt"}),
+        "min_ilvl": 0,
+        "max_ilvl": 64,
+        "upgrading": False,
+    },
+    "Auric Gold": {
+        "slots": frozenset({"amulet", "ring", "belt"}),
+        "min_ilvl": 35,
+        "max_ilvl": 0,
+        "upgrading": False,
+    },
+    "Eternal Gold": {
+        "slots": frozenset({"amulet", "ring", "belt"}),
+        "min_ilvl": 50,
+        "max_ilvl": 0,
+        "upgrading": False,
+    },
+    "Sanguar Oil": {
+        "slots": frozenset({"amulet", "ring", "belt"}),
+        "min_ilvl": 0,
+        "max_ilvl": 35,
+        "upgrading": True,
+    },
+    "Crimson Iron": {
+        "slots": frozenset({"weapon", "quiver"}),
+        "min_ilvl": 0,
+        "max_ilvl": 64,
+        "upgrading": False,
+    },
+    "Sanguine Iron": {
+        "slots": frozenset({"weapon", "quiver"}),
+        "min_ilvl": 35,
+        "max_ilvl": 0,
+        "upgrading": False,
+    },
+    "Sovereign Iron": {
+        "slots": frozenset({"weapon", "quiver"}),
+        "min_ilvl": 50,
+        "max_ilvl": 0,
+        "upgrading": False,
+    },
+    "Sanguar Resin": {
+        "slots": frozenset({"weapon", "quiver"}),
+        "min_ilvl": 0,
+        "max_ilvl": 35,
+        "upgrading": True,
+    },
+    "Raw Bloodstone": {
+        "slots": frozenset({"jewel"}),
+        "min_ilvl": 0,
+        "max_ilvl": 0,
+        "upgrading": False,
+    },
+}
+
+# PoE 2 1.0.1 Bloodvial slot eligibility, item-level gates, and bloodmark tags
+# (verified against ConquerorsCurrencyTypes.datc64 & Mods.datc64 Domain=30).
 BLOODVIAL_RULES: dict[str, dict[str, Any]] = {
     "Bloodvial of Eldra": {
         "slots": frozenset({"helmet", "boots", "gloves", "body_armour", "shield", "focus", "buckler"}),
         "min_ilvl": 65,
+        "bloodmark_tag": "conquerors_ezomyte_mod",
         "patch_note": "1.0.1 added Shield, Focus, and Buckler modifiers.",
     },
     "Bloodvial of Rithva": {
         "slots": frozenset({"amulet", "ring"}),
         "min_ilvl": 65,
+        "bloodmark_tag": "conquerors_maraketh_mod",
     },
     "Bloodvial of Sevira": {
         "slots": frozenset({"amulet", "belt"}),
         "min_ilvl": 75,
         "mod_ilvl": 65,
+        "bloodmark_tag": "conquerors_vampire_mod",
     },
     "Bloodvial of Komaki": {
         "slots": frozenset({"weapon"}),
         "min_ilvl": 65,
+        "bloodmark_tag": "conquerors_karui_mod",
         "patch_note": "1.0.1 fixed Sceptres with 'Bloodmarked by Komaki' not being Reforgeable.",
+    },
+    "Bloodstone of Sevira": {
+        "slots": frozenset({"jewel"}),
+        "min_ilvl": 0,
+        "bloodmark_tag": "conquerors_vampire_jewel_mod",
     },
 }
 
-# PoE 2 1.0.1 Sanguar-exclusive Rare-replacing Essences (all Essences stamp { Crafted };
-# exact slot modifiers populate automatically once 1.0.1 poe2db data is ingested).
+# PoE 2 1.0.1 Sanguar-exclusive Rare-replacing Essences (verified against Essences.datc64 & Mods.datc64).
 SANGUAR_ESSENCES: dict[str, dict[str, Any]] = {
     "Essence of the Sanguar": {
         "replaces": True,
         "crafted": True,
         "sanguar_exclusive": True,
         "patch_added": "1.0.1",
-        "slot_mods_pending_poe2db": True,
+        "side": "suffix",
+        "ilvl": 63,
+        "lo": 20,
+        "hi": 30,
+        "family": "corrupted_blood_empowered_spells",
+        "text": "Empowered Spells inflict Corrupted Blood on Hit equal to #% of Damage Dealt",
+        "eligible_weapons": frozenset({"wand", "staff"}),
+        "item_classes": frozenset({"Wands", "Staves"}),
     },
     "Bloodbound Essence": {
         "replaces": True,
         "crafted": True,
         "sanguar_exclusive": True,
         "patch_added": "1.0.1",
-        "slot_mods_pending_poe2db": True,
+        "side": "suffix",
+        "ilvl": 63,
+        "lo": 21,
+        "hi": 27,
+        "family": "corrupted_blood_crit_hits",
+        "text": "Critical Hits with this weapon inflict Corrupted Blood on Hit equal to #% of Damage Dealt",
+        "eligible_weapons": frozenset({
+            "sword", "axe", "mace", "spear", "bow", "quarterstaff",
+            "dagger", "crossbow", "flail", "talisman", "trap",
+        }),
+        "excluded_weapons": frozenset({"claw", "wand", "staff", "sceptre"}),
+        "item_classes": frozenset({
+            "One Hand Swords", "One Hand Axes", "One Hand Maces",
+            "Two Hand Swords", "Two Hand Axes", "Two Hand Maces",
+            "Spears", "Bows", "Quarterstaves", "Daggers",
+            "Crossbows", "Flails", "Talismans", "Traps",
+        }),
     },
 }
 
-# Notable PoE 2 1.0.1 craftable bases / socketables added in Conquerors of Wraeclast 1.0.1.
+# Notable PoE 2 1.0.1 craftable bases / socketables (verified against BaseItemTypes.datc64 & SoulCores.datc64).
 PATCH_1_0_1_ITEMS: dict[str, dict[str, Any]] = {
     "Enriched Crimson Amulet": {
         "slot": "amulet",
+        "drop_level": 65,
         "max_quality": 20,
         "allow_catalysts": True,
+        "implicit": "life_regen_pct",
+        "lo": 1.5,
+        "hi": 3.0,
+        "implicit_text": "Regenerate (1.5-3)% of Life per second",
         "patch_added": "1.0.1",
     },
     "Enriched Bloodstone Amulet": {
         "slot": "amulet",
+        "drop_level": 65,
         "max_quality": 20,
         "allow_catalysts": True,
+        "implicit": "max_life_pct",
+        "lo": 5,
+        "hi": 7,
+        "implicit_text": "(5-7)% increased Maximum Life",
         "patch_added": "1.0.1",
     },
     "Bat Idol": {
         "slot": "idol",
+        "drop_level": 65,
+        "req_level": 50,
+        "limited_to": 1,
         "source": "Hunting Grounds",
+        "socket_slots": frozenset({"boots", "sceptre"}),
+        "effects": {
+            "boots": "Drop Blood Ground while moving, dealing 25% of your maximum Life per second as Physical Damage",
+            "boots_bonded": "Regenerate 2% of maximum Life per second while Sprinting",
+            "sceptre": "Minions Leech 8% of Physical Attack Damage as Life",
+            "sceptre_bonded": "Minions Leeching Life from their Hits also causes you to Leech 25% of that much Life",
+        },
         "patch_added": "1.0.1",
     },
 }
@@ -140,20 +273,68 @@ def classify_item_slot(base_or_slot: str | None) -> str | None:
     )) or _VEST_WORD_RE.search(b):
         return "body_armour"
     if any(k in b for k in (
-        "wand", "sceptre", "staff", "bow", "crossbow", "mace", "sword", "axe",
+        "wand", "sceptre", "staff", "staves", "bow", "crossbow", "mace", "sword", "axe",
         "dagger", "claw", "quarterstaff", "spear", "flail", "talisman", "weapon",
     )) or _TRAP_WORD_RE.search(b):
         return "weapon"
     if _RING_WORD_RE.search(b):
         return "ring"
+    if any(k in b for k in ("jewel", "ruby", "sapphire", "emerald", "diamond", "time-lost")):
+        return "jewel"
     return None
+
+
+def _resolve_forgemark_rule(forgemark_name: str) -> dict[str, Any] | None:
+    if forgemark_name in FORGEMARK_RULES:
+        return FORGEMARK_RULES[forgemark_name]
+    low = (forgemark_name or "").lower()
+    for full_name, rule in FORGEMARK_RULES.items():
+        if full_name.lower() == low:
+            return rule
+    return None
+
+
+def is_forgemark_eligible(forgemark_name: str, base_or_slot: str) -> bool:
+    """Return True iff `forgemark_name` is legal on `base_or_slot` in PoE 2 1.0.1."""
+    rule = _resolve_forgemark_rule(forgemark_name)
+    if rule is None:
+        return False
+    slot = classify_item_slot(base_or_slot)
+    if slot is None:
+        return False
+    return slot in rule["slots"]
+
+
+def is_sanguar_essence_eligible(essence_name: str, base_or_slot: str) -> bool:
+    """Return True iff 1.0.1 Sanguar/Bloodbound Essence is legal on `base_or_slot`."""
+    rule = SANGUAR_ESSENCES.get(essence_name)
+    if rule is None:
+        return False
+    low = (base_or_slot or "").strip().lower()
+    if not low or classify_item_slot(low) != "weapon":
+        return False
+    # Check quarterstaff before staff so Quarterstaves aren't misclassified as caster Staves!
+    if "quarterstaff" in low or "quarterstaves" in low:
+        return "quarterstaff" in rule["eligible_weapons"]
+    if any(ex in low for ex in rule.get("excluded_weapons", ())):
+        return False
+    if any(tok in low for tok in rule["eligible_weapons"]):
+        return True
+    # Also handle plural Staves / Wands
+    if "staves" in low and "staff" in rule["eligible_weapons"]:
+        return True
+    return False
 
 
 def _resolve_bloodvial_rule(bloodvial_name: str) -> dict[str, Any] | None:
     if bloodvial_name in BLOODVIAL_RULES:
         return BLOODVIAL_RULES[bloodvial_name]
     low = (bloodvial_name or "").lower()
+    if "bloodstone" in low and "sevira" in low:
+        return BLOODVIAL_RULES["Bloodstone of Sevira"]
     for full_name, rule in BLOODVIAL_RULES.items():
+        if full_name == "Bloodstone of Sevira":
+            continue
         short = full_name.rsplit(" ", 1)[-1].lower()
         if short in low:
             return rule
@@ -189,6 +370,7 @@ OMEN_POOL = {
     "Omen of Blackblooded Necromancy": "kurgal",
     "Omen of the Blackblooded": "kurgal",
 }
+# All 13 PoE 2 1.0.1 Jewellery Catalysts (Rings & Amulets; verified in CurrencyItems.datc64).
 CATALYST_TAG_MAP = {
     "Flesh Catalyst": "life",
     "Neural Catalyst": "mana",
@@ -202,6 +384,12 @@ CATALYST_TAG_MAP = {
     "Carapace Catalyst": "defence",
     "Sibilant Catalyst": "caster",
     "Skittering Catalyst": "speed",
+    "Necrotic Catalyst": "minion",
+}
+
+# All 13 PoE 2 1.0.1 Refined Catalysts (Jewels ONLY; verified in CurrencyItems.datc64).
+REFINED_CATALYST_TAG_MAP = {
+    f"Refined {k}": v for k, v in CATALYST_TAG_MAP.items()
 }
 
 
@@ -339,7 +527,10 @@ class Pool:
 
     def family_tags(self, name: str) -> set[str]:
         if name in self._by_family:
-            return set(self._by_family[name][1].get("tags", []))
+            raw_tags = set(self._by_family[name][1].get("tags", []))
+            if "defences" in raw_tags:
+                raw_tags.add("defence")
+            return raw_tags
         if name.startswith("hyb_"):
             tags = {"resistance", "chaos"}
             if "fire" in name:
@@ -349,11 +540,25 @@ class Pool:
             elif "ltng" in name:
                 tags.update({"lightning", "elemental"})
             return tags
-        if name == "skill_speed":
-            return {"speed"}
-        if name == "attack_speed":
-            return {"attack", "speed"}
-        return set()
+        desec_tags: dict[str, set[str]] = {
+            "skill_speed": {"speed"},
+            "attack_speed": {"attack", "speed"},
+            "minion_dmg_hit": {"minion", "damage"},
+            "atk_low_life": {"attack", "damage"},
+            "spell_full_es": {"caster", "damage"},
+            "exposure": {"elemental", "fire", "cold", "lightning"},
+            "str_dex": {"attribute"},
+            "str_int": {"attribute"},
+            "dex_int": {"attribute"},
+            "life_on_kill_pct": {"life"},
+            "life_leech_amt": {"life"},
+            "mana_on_kill_pct": {"mana"},
+            "mana_leech_amt": {"mana"},
+            "shock_mag": {"ailment"},
+            "ignite_mag": {"ailment"},
+            "freeze_buildup": {"ailment"},
+        }
+        return set(desec_tags.get(name, ()))
 
 
 class Item:
@@ -365,9 +570,13 @@ class Item:
         self.quality: float = 0.0
         self.quality_tag: str | None = None
         base_info = self.pool.bases.get(base, {})
+        slot = classify_item_slot(base)
+        default_mp = 2 if (slot == "jewel" or "lament amulet" in base.lower()) else 3
+        default_ms = 2 if slot == "jewel" else 3
         self.base_max_quality: int = int(base_info.get("max_quality", 20))
-        self.rare_max_prefix: int = int(base_info.get("max_prefix", 3))
-        self.rare_max_suffix: int = int(base_info.get("max_suffix", 3))
+        self.rare_max_prefix: int = int(base_info.get("max_prefix", default_mp))
+        self.rare_max_suffix: int = int(base_info.get("max_suffix", default_ms))
+        self.max_crafted: int = int(base_info.get("max_crafted", 1))
         self.rarity: str = "normal"
         self.corrupted: bool = False
         self.cost: float = 0.0
@@ -395,6 +604,7 @@ class Item:
         it.quality_tag = self.quality_tag
         it.rarity = self.rarity
         it.corrupted = self.corrupted
+        it.max_crafted = self.max_crafted
         it.cost = self.cost
         it.stage_reached = self.stage_reached
         it.exit_reason = self.exit_reason
@@ -420,7 +630,7 @@ class Item:
         return max(0, self.max_slots(s) - len(self.side(s)))
 
     def has_crafted(self) -> bool:
-        return any(m.crafted for m in self.mods)
+        return sum(1 for m in self.mods if m.crafted) >= self.max_crafted
 
     def has_desecrated(self) -> bool:
         return any(m.desecrated for m in self.mods)
@@ -595,19 +805,33 @@ class Item:
             ]
 
         for o in raw_lich:
-            fam, text, lo, hi = o[0], o[1], o[2], o[3]
-            if fam in have:
+            if isinstance(o, dict):
+                fam = str(o["family"])
+                text = str(o["text"])
+                lo, hi = int(o["lo"]), int(o["hi"])
+                entry_ilvl = int(o.get("ilvl", 65))
+                raw_w = float(o.get("weight", 0) or 0)
+                w_known = bool(o.get("weight_known", raw_w > 1))
+                entry_w = raw_w if (w_known and raw_w > 0) else float(lich_weight)
+                entry_tags = list(o.get("tags") or self.pool.family_tags(fam))
+            else:
+                fam, text, lo, hi = o[0], o[1], o[2], o[3]
+                entry_ilvl = int(o[4]) if len(o) > 4 else 65
+                raw_w = float(o[5]) if len(o) > 5 else 0.0
+                entry_w = raw_w if raw_w > 1 else float(lich_weight)
+                entry_tags = list(o[6]) if len(o) > 6 else list(self.pool.family_tags(fam))
+            if fam in have or entry_ilvl > self.ilvl:
                 continue
             entries.append({
                 "family": fam,
                 "side": side,
                 "tier": 0,
-                "ilvl": 65,
+                "ilvl": entry_ilvl,
                 "lo": lo,
                 "hi": hi,
                 "text": text,
-                "tags": list(self.pool.family_tags(fam)),
-                "weight": float(lich_weight),
+                "tags": entry_tags,
+                "weight": entry_w,
                 "is_lich": True,
             })
 
@@ -813,6 +1037,9 @@ _MOD_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("minion_command_damage", re.compile(r"Minions deal\s+(\d+)%\s+increased Damage with Command Skills", re.I)),
     ("minion_damage", re.compile(r"Minions deal\s+(\d+)%\s+increased Damage\b", re.I)),
     ("minion_melee_splash", re.compile(r"Minions'?\s+Strikes have Melee Splash", re.I)),
+    ("puppet_master_chance", re.compile(r"(\d+)%\s+chance to gain.*Puppet Master", re.I)),
+    ("corrupted_blood_empowered_spells", re.compile(r"Empowered Spells inflict Corrupted Blood.*?(\d+)%", re.I)),
+    ("corrupted_blood_crit_hits", re.compile(r"Critical Hits with this weapon inflict Corrupted Blood.*?(\d+)%", re.I)),
     ("temp_minion_limit", re.compile(r"Temporary Minion Skills have\s+\+(\d+)\s+to Limit of Minions summoned", re.I)),
     ("spirit_reservation_efficiency", re.compile(r"(\d+)%\s+increased Spirit Reservation Efficiency", re.I)),
     ("gem_level_minion", re.compile(r"\+(\d+)\s+to Level of all Minion Skills", re.I)),
@@ -1017,7 +1244,7 @@ def parse_item_text(text: str, pool: Pool, default_base: str = "Gold Ring", defa
             tm = re.search(r"\(([^)]+)\)", ln)
             if tm:
                 qname = tm.group(1).lower()
-                for tag in ("attack", "physical", "fire", "cold", "lightning", "chaos", "life", "mana", "defence", "attribute", "caster", "speed"):
+                for tag in ("attack", "physical", "fire", "cold", "lightning", "chaos", "life", "mana", "defence", "attribute", "caster", "speed", "minion"):
                     if tag in qname:
                         quality_tag = tag
                         break
