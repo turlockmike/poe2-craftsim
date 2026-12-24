@@ -9,6 +9,11 @@ from typing import Any
 from .model import Pool, SANGUAR_ESSENCES, classify_item_slot
 
 _RANGE_RE = re.compile(r"\(([+-]?\d+(?:\.\d+)?)[\u2012\u2013\u2014\u2015-]([+-]?\d+(?:\.\d+)?)\)")
+_ADDS_FLAT_RE = re.compile(
+    r"Adds\s+(?:\((\d+(?:\.\d+)?)[\u2012\u2013\u2014\u2015-](\d+(?:\.\d+)?)\)|(\d+(?:\.\d+)?))\s+to\s+"
+    r"(?:\((\d+(?:\.\d+)?)[\u2012\u2013\u2014\u2015-](\d+(?:\.\d+)?)\)|(\d+(?:\.\d+)?))",
+    re.I,
+)
 _SINGLE_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)")
 _GEM_LVL_RE = re.compile(r"to level of all ([a-z ]+?) skills", re.I)
 
@@ -32,6 +37,7 @@ _CANONICAL_FAMILY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"IncreasedChaosDamage$", re.I), "chaos_pct"),
     (re.compile(r"SpellDamage$", re.I), "spelldamage"),
     (re.compile(r"LifeRegeneration$", re.I), "life_regen"),
+    (re.compile(r"MinionGainPuppetMasterOnCommand$", re.I), "puppet_master_chance"),
 ]
 
 _REPLACING_ESSENCE_PREFIXES = (
@@ -73,6 +79,16 @@ _LIFE_REGEN_FAMILIES = frozenset({"life_regen", "liferegeneration"})
 
 
 def _parse_bounds(text: str) -> tuple[int, int]:
+    # Handle `Adds 1 to (4—6) ...` as well as `Adds (25—29) to (37—45) ...` (average min/max).
+    mf = _ADDS_FLAT_RE.search(text)
+    if mf:
+        lo1 = float(mf.group(1) if mf.group(1) is not None else mf.group(3))
+        hi1 = float(mf.group(2) if mf.group(2) is not None else mf.group(3))
+        lo2 = float(mf.group(4) if mf.group(4) is not None else mf.group(6))
+        hi2 = float(mf.group(5) if mf.group(5) is not None else mf.group(6))
+        lo = int(round((lo1 + lo2) / 2.0))
+        hi = int(round((hi1 + hi2) / 2.0))
+        return min(lo, hi), max(lo, hi)
     ranges = _RANGE_RE.findall(text)
     if len(ranges) >= 2:
         # Dual-range flat damage lines like `Adds (25—29) to (37—45) ...`: average min/max.
@@ -160,23 +176,66 @@ def _infer_tags(text: str) -> list[str]:
         ("energy shield", "defence"),
         ("armour", "defence"),
         ("evasion", "defence"),
+        ("attack", "attack"),
+        ("accuracy", "attack"),
+        ("physical", "physical"),
         ("fire", "fire"),
         ("cold", "cold"),
         ("lightning", "lightning"),
+        ("elemental", "elemental"),
         ("chaos", "chaos"),
         ("resistance", "resistance"),
         ("speed", "speed"),
         ("cast", "caster"),
         ("spell", "caster"),
+        ("critical", "critical"),
         ("minion", "minion"),
+        ("puppet master", "minion"),
         ("spirit", "spirit"),
         ("strength", "attribute"),
         ("dexterity", "attribute"),
         ("intelligence", "attribute"),
+        ("all attributes", "attribute"),
+        ("rarity", "rarity"),
     ]:
         if kw in low and tag not in tags:
             tags.append(tag)
+    if any(t in tags for t in ("fire", "cold", "lightning")) and "elemental" not in tags:
+        tags.append("elemental")
     return tags
+
+
+def _normalize_tags(raw_tags: Any, fallback_text: str) -> list[str]:
+    """Normalize client/poe2db ImplicitTags (incl. `defences` -> `defence`) with text fallback.
+
+    When `raw_tags` is explicitly provided (including an empty list `[]`, such as Amulet
+    `+Projectile`/`+Trap` skills which have no Catalyst tags in `Mods.datc64`), preserves
+    the exact tag set instead of hallucinating tags from text.
+    """
+    if raw_tags is not None:
+        out: list[str] = []
+        for t in raw_tags:
+            s = str(t).strip().lower()
+            if not s:
+                continue
+            if s == "defences":
+                if "defence" not in out:
+                    out.append("defence")
+            elif s not in out:
+                out.append(s)
+        return out
+    return _infer_tags(fallback_text)
+
+
+def _lord_bucket(lord_str: str, tags: Any) -> str:
+    low = f"{lord_str or ''} {' '.join(str(t) for t in (tags or ()))}".lower()
+    if "ulaman" in low:
+        return "ulaman"
+    if "amanamu" in low:
+        return "amanamu"
+    if "kurgal" in low:
+        return "kurgal"
+    return "desecrated"
 
 
 def apply_patch_1_0_1_adjustments(
@@ -202,22 +261,29 @@ def apply_patch_1_0_1_adjustments(
     if slot == "ring":
         for fam in out.get("prefixes", []):
             if fam.get("family") in _RING_ELE_CHAOS_PCT_FAMILIES:
-                for t in fam.get("tiers", []):
+                tiers = fam.get("tiers", [])
+                already_scaled = bool(tiers) and all(int(t[4]) >= 750 for t in tiers if t[4] > 1)
+                for t in tiers:
                     key = (int(t[2]), int(t[3]))
                     if key in _PATCH_1_0_1_RING_DMG_PCT_RANGES:
                         t[2], t[3] = _PATCH_1_0_1_RING_DMG_PCT_RANGES[key]
-                    if t[4] > 0:
+                    if not already_scaled and t[4] > 1:
                         t[4] = max(1, int(round(float(t[4]) * 1.5)))
         for fam in out.get("suffixes", []):
             fn = fam.get("family")
+            tiers = fam.get("tiers", [])
             if fn in _CAST_SPEED_FAMILIES:
-                for t in fam.get("tiers", []):
-                    if t[4] > 0:
-                        t[4] = max(1, int(round(float(t[4]) * 1.25)))
+                already_scaled = bool(tiers) and all(int(t[4]) >= 1250 for t in tiers if t[4] > 1)
+                if not already_scaled:
+                    for t in tiers:
+                        if t[4] > 1:
+                            t[4] = max(1, int(round(float(t[4]) * 1.25)))
             elif fn in _LIFE_REGEN_FAMILIES:
-                for t in fam.get("tiers", []):
-                    if t[4] > 0:
-                        t[4] = max(1, int(round(float(t[4]) * 0.8)))
+                already_scaled = bool(tiers) and all(int(t[4]) <= 800 for t in tiers if t[4] > 1)
+                if not already_scaled:
+                    for t in tiers:
+                        if t[4] > 1:
+                            t[4] = max(1, int(round(float(t[4]) * 0.8)))
     elif slot == "amulet":
         for fam in out.get("prefixes", []):
             if fam.get("family") in _AMULET_SPELL_DMG_FAMILIES:
@@ -227,14 +293,19 @@ def apply_patch_1_0_1_adjustments(
                         t[2], t[3] = _PATCH_1_0_1_AMULET_SPELL_DMG_RANGES[key]
         for fam in out.get("suffixes", []):
             fn = fam.get("family")
+            tiers = fam.get("tiers", [])
             if fn in _CAST_SPEED_FAMILIES:
-                for t in fam.get("tiers", []):
-                    if t[4] > 0:
-                        t[4] = max(1, int(round(float(t[4]) * 1.25)))
+                already_scaled = bool(tiers) and all(int(t[4]) >= 1000 for t in tiers if t[4] > 1)
+                if not already_scaled:
+                    for t in tiers:
+                        if t[4] > 1:
+                            t[4] = max(1, int(round(float(t[4]) * 1.25)))
             elif fn in _LIFE_REGEN_FAMILIES:
-                for t in fam.get("tiers", []):
-                    if t[4] > 0:
-                        t[4] = max(1, int(round(float(t[4]) * 0.8)))
+                already_scaled = bool(tiers) and all(int(t[4]) <= 800 for t in tiers if t[4] > 1)
+                if not already_scaled:
+                    for t in tiers:
+                        if t[4] > 1:
+                            t[4] = max(1, int(round(float(t[4]) * 0.8)))
 
     out["_patch_1_0_1_applied"] = True
     return out
@@ -256,6 +327,7 @@ def poe2db_slot_to_pool_dict(
         "desecrated": {"desecrated": {"prefix": [], "suffix": []}},
         "bloodmarks": [],
     }
+    has_patch_1_0_1_weights = False
     for src_key, dst_key in (("prefix", "prefixes"), ("suffix", "suffixes")):
         seen_fams: set[str] = set()
         for fam in slot_data.get(src_key, []):
@@ -267,6 +339,8 @@ def poe2db_slot_to_pool_dict(
             # +Minion / +Spell / +Melee / +Projectile / +Trap skills under one poe2db family).
             buckets: dict[str, list[dict[str, Any]]] = {}
             for t in raw_tiers:
+                if "patch_1_0_1" in str(t.get("weight_source", "")):
+                    has_patch_1_0_1_weights = True
                 tmpl = _normalize_template(str(t.get("str", "")))
                 buckets.setdefault(tmpl, []).append(t)
             for b_tiers in buckets.values():
@@ -286,23 +360,48 @@ def poe2db_slot_to_pool_dict(
                     tier_rank = n_tiers - idx
                     lo, hi = _parse_bounds(str(t.get("str", "")))
                     tiers.append([tier_rank, int(t.get("ilvl", 1)), lo, hi, int(t.get("weight", 0) or 0)])
+                # Prefer explicit per-tier `tags` (even `[]`!) from reconciled poe2db_1_0.json
+                # before falling back to family-level `tags` or text inference.
+                if any("tags" in t for t in b_tiers):
+                    raw_tags: Any = sorted({
+                        str(tag) for t in b_tiers for tag in (t.get("tags") or ())
+                    })
+                elif "tags" in fam:
+                    raw_tags = fam.get("tags")
+                else:
+                    raw_tags = None
                 out[dst_key].append({
                     "family": cname,
                     "text": sample_text,
-                    "tags": _infer_tags(sample_text),
+                    "tags": _normalize_tags(raw_tags, sample_text),
                     "tiers": tiers,
                 })
+    if has_patch_1_0_1_weights:
+        out["_patch_1_0_1_applied"] = True
 
     for src_key, side in (("desecrated_prefix", "prefix"), ("desecrated_suffix", "suffix")):
-        seen_des: set[str] = set()
+        seen_des: set[tuple[str, str, int, int, int]] = set()
         for d in slot_data.get(src_key, []):
             txt = str(d.get("str", ""))
             lo, hi = _parse_bounds(txt)
             fam = _canonical_family(str(d.get("family", "")), txt, side=side)
-            if fam in seen_des:
+            ilvl = int(d.get("ilvl", 65))
+            bucket = _lord_bucket(str(d.get("lord", "")), d.get("tags"))
+            sig = (bucket, fam, ilvl, lo, hi)
+            if sig in seen_des:
                 continue
-            seen_des.add(fam)
-            out["desecrated"]["desecrated"][side].append([fam, txt, lo, hi])
+            seen_des.add(sig)
+            out["desecrated"].setdefault(bucket, {"prefix": [], "suffix": []})
+            out["desecrated"][bucket][side].append({
+                "family": fam,
+                "text": txt,
+                "lo": lo,
+                "hi": hi,
+                "ilvl": ilvl,
+                "weight": int(d.get("weight", 1) or 1),
+                "weight_known": bool(d.get("weight_known", False)),
+                "tags": _normalize_tags(d.get("tags"), txt),
+            })
 
     for e in slot_data.get("essence", []):
         nm = str(e.get("name", "")).strip()
@@ -312,24 +411,37 @@ def poe2db_slot_to_pool_dict(
         lo, hi = _parse_bounds(txt)
         side = "prefix" if e.get("gen") == "prefix" else "suffix"
         # Pass empty raw_family first so text-based canonical family matching wins over essence display name;
-        # fall back to essence slug only when text has no canonical family match.
+        # fall back to raw poe2db family or essence slug when text has no canonical family match.
         fam_name = _canonical_family("", txt, side=side)
         if fam_name == "mod":
-            fam_name = _canonical_family(nm, txt, side=side)
+            fam_name = _canonical_family(str(e.get("family", "")) or nm, txt, side=side)
         replaces = nm.startswith(_REPLACING_ESSENCE_PREFIXES) or "Alloy" in nm
-        out["essences"][nm] = {
+        is_breach = nm == "Essence of the Breach"
+        if nm in out["essences"]:
+            # Multi-outcome Essence (e.g. Essence of the Infinite -> Strength / Dexterity / Intelligence)
+            prev = out["essences"][nm]
+            outcomes = list(prev.get("outcomes") or [prev["family"]])
+            if fam_name not in outcomes:
+                outcomes.append(fam_name)
+            prev["outcomes"] = outcomes
+            continue
+        entry: dict[str, Any] = {
             "side": side,
             "family": fam_name,
             "ilvl": int(e.get("ilvl", 65)),
             "lo": lo,
             "hi": hi,
             "text": txt,
-            "tags": _infer_tags(txt),
+            "tags": _normalize_tags(e.get("tags"), txt),
             "replaces": replaces,
             # PoE 2 1.0 / 1.0.1: ALL Essences (Lesser/Normal/Greater/Perfect/Corrupted/Sanguar)
             # and Verisium Alloys stamp { Crafted } and consume the 1/1 Crafted mod cap.
             "crafted": True,
         }
+        if is_breach:
+            entry["fractured"] = True
+            entry["max_quality_bonus"] = 20
+        out["essences"][nm] = entry
     for bm in slot_data.get("bloodmark", []):
         txt = str(bm.get("str", "")).strip()
         if not txt:
@@ -342,7 +454,8 @@ def poe2db_slot_to_pool_dict(
             "text": txt,
             "lo": lo,
             "hi": hi,
-            "family": _canonical_family(txt, txt, side="suffix"),
+            "family": _canonical_family(str(bm.get("family", "")) or txt, txt, side="suffix"),
+            "tags": _normalize_tags(bm.get("tags"), txt),
         })
     return apply_patch_1_0_1_adjustments(out, slot_name) if apply_1_0_1 else out
 

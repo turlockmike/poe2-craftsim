@@ -426,6 +426,8 @@ def _slot_craft_rules(base_name: str) -> tuple[bool, str, str, bool]:
         return False, "Preserved Rib", "Ancient Rib", False
     if slot in ("weapon", "quiver"):
         return False, "Preserved Jawbone", "Ancient Jawbone", True
+    if slot == "jewel":
+        return False, "Preserved Cranium", "Ancient Cranium", False
     # Default for synthetic ring-pool unit tests with custom base names
     return True, "Preserved Collarbone", "Ancient Collarbone", True
 
@@ -1219,7 +1221,6 @@ def solve_mdp(
                         def _hit_any(e: dict[str, Any]) -> bool:
                             return any(tm.matches(e["family"], e["tier"]) for _, tm in needed_targets)
 
-                        p0 = exact_desecrate_hit_prob(entries, _hit_any, k=3, echoes=0)
                         p_hit = exact_desecrate_hit_prob(entries, _hit_any, k=3, echoes=echoes)
                         if p_hit <= 0:
                             continue

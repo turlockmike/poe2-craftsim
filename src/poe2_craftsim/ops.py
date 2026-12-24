@@ -6,7 +6,6 @@ import warnings
 from typing import Any
 
 from .model import (
-    BLOODVIAL_RULES,
     CATALYST_TAG_MAP,
     CURRENCY_MIN_ILVL,
     DEFAULT_LICH_WEIGHT,
@@ -17,10 +16,13 @@ from .model import (
     Mod,
     Pool,
     Valuer,
+    _resolve_bloodvial_rule,
+    _resolve_forgemark_rule,
     catalyst_factor,
     catalyst_gain,
     classify_item_slot,
     evaluate_expr,
+    is_sanguar_essence_eligible,
 )
 
 
@@ -458,6 +460,12 @@ class Crafter:
         if not e:
             raise SystemExit(f"essence {name!r} not in pool file")
 
+        # Enforce 1.0.1 Sanguar / Bloodbound Essence weapon-class eligibility when base is classifiable.
+        if name in SANGUAR_ESSENCES:
+            base_hint = it.base or st.get("slot") or self.pool.raw.get("slot") or ""
+            if classify_item_slot(base_hint) is not None and not is_sanguar_essence_eligible(name, base_hint):
+                return False
+
         corrupted_essences = (
             "Essence of Hysteria",
             "Essence of Horror",
@@ -472,29 +480,39 @@ class Crafter:
             or name in corrupted_essences
             or "Alloy" in name
         )
+        fractures_self = bool(e.get("fractured", False)) or name == "Essence of the Breach"
+        if fractures_self and it.has_fractured():
+            return False
+
         target_side = e["side"]
-        fam_name = e["family"]
+        outcomes = list(e.get("outcomes") or [e["family"]])
+
+        def _resolve_essence_meta(fam_name: str) -> tuple[str, list[str]]:
+            try:
+                _, fam = self.pool.find_family(fam_name)
+                return e.get("text", fam["text"]), list(e.get("tags", fam.get("tags", [])))
+            except KeyError:
+                return e.get("text", f"{fam_name} #"), list(e.get("tags", list(self.pool.family_tags(fam_name))))
 
         if not replaces:
-            if it.rarity == "rare" or it.has_crafted() or fam_name in it.families():
+            if it.rarity == "rare" or it.has_crafted():
+                return False
+            avail_outcomes = [fn for fn in outcomes if fn not in it.families()]
+            if not avail_outcomes:
                 return False
             next_rarity = "magic" if it.rarity == "normal" else "rare"
             mp, ms = it.max_affixes(next_rarity)
             cap = mp if target_side == "prefix" else ms
             if len(it.side(target_side)) >= cap:
                 return False
+            fam_name = self._r().choice(avail_outcomes)
             self.pay(it, name)
-            try:
-                _, fam = self.pool.find_family(fam_name)
-                text = e.get("text", fam["text"])
-                tags = e.get("tags", fam.get("tags", []))
-            except KeyError:
-                text = e.get("text", f"{fam_name} #")
-                tags = e.get("tags", list(self.pool.family_tags(fam_name)))
+            text, tags = _resolve_essence_meta(fam_name)
             val = self._r().randint(e["lo"], e["hi"])
             it.mods.append(Mod(
                 fam_name, target_side, 0, e["ilvl"], val, text, tags,
                 crafted=True,
+                fractured=fractures_self,
                 lo=e["lo"], hi=e["hi"],
                 max_quality_bonus=int(e.get("max_quality_bonus", 0)),
             ))
@@ -507,9 +525,19 @@ class Crafter:
         remove_side = st.get("remove_side") or st.get("side")
         if remove_side is None and not it.open_side(target_side):
             remove_side = target_side
+        if not it.open_side(target_side) and remove_side != target_side:
+            return False
         rem_pool = [m for m in it.mods if not m.fractured and (remove_side is None or m.side == remove_side)]
         if not rem_pool:
             return False
+
+        # Pre-check that at least one outcome family is legal before charging currency or mutating the item.
+        have_fams = it.families()
+        if all(fn in have_fams for fn in outcomes):
+            # Only legal if removing one of the matching families frees it
+            matching_rem = [m for m in rem_pool if m.family in outcomes]
+            if not matching_rem:
+                return False
 
         self.pay(it, name)
         if st.get("remove_side") or st.get("side"):
@@ -519,20 +547,18 @@ class Crafter:
 
         gone = self._r().choice(rem_pool)
         it.remove(gone)
-        if fam_name in it.families() or not it.open_side(target_side):
+        avail_outcomes = [fn for fn in outcomes if fn not in it.families()]
+        if not avail_outcomes or not it.open_side(target_side):
+            it.mods.append(gone)
             return False
 
-        try:
-            _, fam = self.pool.find_family(fam_name)
-            text = e.get("text", fam["text"])
-            tags = e.get("tags", fam.get("tags", []))
-        except KeyError:
-            text = e.get("text", f"{fam_name} #")
-            tags = e.get("tags", list(self.pool.family_tags(fam_name)))
+        fam_name = self._r().choice(avail_outcomes)
+        text, tags = _resolve_essence_meta(fam_name)
         val = self._r().randint(e["lo"], e["hi"])
         it.mods.append(Mod(
             fam_name, target_side, 0, e["ilvl"], val, text, tags,
             crafted=True,
+            fractured=fractures_self,
             lo=e["lo"], hi=e["hi"],
             max_quality_bonus=int(e.get("max_quality_bonus", 0)),
         ))
@@ -600,6 +626,11 @@ class Crafter:
             it.remove(removed_for_full)
 
         poolname = st.get("pool") or OMEN_POOL.get(st.get("pool_omen", ""), None)
+        # Verified in AbyssBenchTicketTypes.datc64: Gnawed bones have allows_lord_omens=False.
+        if "Gnawed" in bone and (poolname or st.get("pool_omen")):
+            if removed_for_full is not None:
+                it.mods.append(removed_for_full)
+            return False
         include_normal = st.get("include_normal", None)
         lich_weight = float(st.get("lich_weight", self.lich_weight))
 
@@ -795,6 +826,8 @@ class Crafter:
         eligible = [
             m for m in it.mods
             if not m.fractured
+            and not m.crafted
+            and not m.unrevealed
             and m.family in source_fams
             and (from_fam is None or m.family == from_fam)
         ]
@@ -815,22 +848,27 @@ class Crafter:
         self.pay(it, name, default=default_ex)
 
         chosen = self._r().choice(eligible)
-        # Preserve equivalent relative tier (T1->T1, T2->T2). For tier<=0 (Essence/crafted resists),
-        # infer source tier index from `chosen.value` against `src_tiers` instead of defaulting to T1!
+        # Preserve exact tier conversion from Expedition2ElementalModConversions.datc64:
+        # 8-tier Ele Res -> 6-tier Chaos Res maps T8->T6, T7->T5, T6->T4, T5->T3, T4->T3, T3->T2, T2->T2, T1->T1.
+        _ELE8_TO_CHAOS6 = {8: 6, 7: 5, 6: 4, 5: 3, 4: 3, 3: 2, 2: 2, 1: 1}
         try:
             _, src_fam_obj = self.pool.find_family(chosen.family)
             src_tiers = sorted(src_fam_obj["tiers"], key=lambda t: t[0])
             if chosen.tier > 0:
+                src_tier_num = chosen.tier
                 src_idx = next((i for i, t in enumerate(src_tiers) if t[0] == chosen.tier), len(src_tiers) - 1)
             else:
                 src_idx = min(
                     range(len(src_tiers)),
                     key=lambda i: 0.0 if src_tiers[i][2] <= chosen.value <= src_tiers[i][3] else abs((src_tiers[i][2] + src_tiers[i][3]) / 2.0 - chosen.value),
                 )
-            rel = src_idx / max(1, len(src_tiers) - 1) if len(src_tiers) > 1 else 0.0
-            raw_dst_idx = min(len(all_target_tiers) - 1, max(0, int(round(rel * (len(all_target_tiers) - 1)))))
-            # Clamp to the highest tier in `target_tiers` whose tier number >= raw_dst_tier.
-            wanted_tier_num = all_target_tiers[raw_dst_idx][0]
+                src_tier_num = src_tiers[src_idx][0]
+            if target_fam == "chaos_res" and len(src_tiers) == 8 and len(all_target_tiers) == 6 and src_tier_num in _ELE8_TO_CHAOS6:
+                wanted_tier_num = _ELE8_TO_CHAOS6[src_tier_num]
+            else:
+                rel = src_idx / max(1, len(src_tiers) - 1) if len(src_tiers) > 1 else 0.0
+                raw_dst_idx = min(len(all_target_tiers) - 1, max(0, int(round(rel * (len(all_target_tiers) - 1)))))
+                wanted_tier_num = all_target_tiers[raw_dst_idx][0]
             dst_tier = next((t for t in target_tiers if t[0] >= wanted_tier_num), target_tiers[-1])
         except KeyError:
             dst_idx = min(len(target_tiers) - 1, max(0, max(1, chosen.tier) - 1))
@@ -854,26 +892,46 @@ class Crafter:
         return True
 
     def op_forgemark(self, it: Item, st: dict[str, Any]) -> bool:
-        """PoE 2 1.0 Forgemark (`Scarlet/Incurable/Undying Hide`, `Vermilion/Auric/Eternal Gold`,
-        `Crimson/Sanguine/Sovereign Iron`).
+        """PoE 2 1.0.1 Forgemark (`Scarlet/Incurable/Undying Hide`, `Vermilion/Auric/Eternal Gold`,
+        `Crimson/Sanguine/Sovereign Iron`, `Raw Bloodstone`, and Upgrading Forgemarks
+        `Sanguar Thread / Oil / Resin`).
 
-        Removes a targeted non-fractured modifier (immediately unblocking its family!) and either
-        leaves an unrevealed Forgemark (`unrevealed_only=True`, enabling the Well-of-Souls
-        unblock tech before revealing) or immediately reveals a **Fractured** replacement on the
-        same side obeying the Forgemark's `min_ilvl` (`1` base / `35` Greater / `50` Perfect).
-        Cannot be applied to Corrupted or already-Fractured items.
+        Enforces verified ConquerorsCurrencyTypes.datc64 bounds:
+        - Base Forgemarks (`Scarlet Hide` / `Vermilion Gold` / `Crimson Iron`): `item.ilvl <= 64`
+        - Greater / Perfect Forgemarks: `min_ilvl = 35 / 50` (requires `item.ilvl >= min_ilvl`)
+        - Sanguar Upgrading Forgemarks (`Sanguar Thread / Oil / Resin`): `item.ilvl <= 35`,
+          upgrades chosen mod `+1` tier (ignoring the `ilvl 35` cap) and locks it as Fractured on Reveal
+        - Slot eligibility (`Hide`: Armour/Offhands/Belts; `Gold`: Jewellery/Belts;
+          `Iron`: Weapons/Quivers; `Raw Bloodstone`: Jewels)
+        Cannot be applied to Corrupted or already-Fractured items. Can target revealed Desecrated
+        modifiers (clearing their Desecrated tag!).
         """
-        forgemark_min_ilvl = {
-            "Scarlet Hide": 1, "Vermilion Gold": 1, "Crimson Iron": 1,
-            "Incurable Hide": 35, "Auric Gold": 35, "Sanguine Iron": 35,
-            "Undying Hide": 50, "Eternal Gold": 50, "Sovereign Iron": 50,
-        }
         if it.corrupted or it.rarity != "rare":
             return False
         if any(m.fractured for m in it.mods):
             return False
         name = st.get("name") or st.get("forgemark") or "Incurable Hide"
-        min_ilvl = int(st.get("min_ilvl", forgemark_min_ilvl.get(name, 35)))
+        rule = _resolve_forgemark_rule(name)
+        if rule is not None:
+            max_ilvl = int(rule.get("max_ilvl", 0))
+            if max_ilvl > 0 and it.ilvl > max_ilvl:
+                return False
+            min_ilvl = int(st.get("min_ilvl", rule.get("min_ilvl", 0)))
+            if min_ilvl > 0 and it.ilvl < min_ilvl:
+                return False
+            slot = (
+                classify_item_slot(it.base)
+                or classify_item_slot(st.get("slot"))
+                or classify_item_slot(self.pool.raw.get("slot"))
+            )
+            if slot is not None and slot not in rule["slots"]:
+                return False
+            is_upgrading = bool(rule.get("upgrading", False))
+        else:
+            min_ilvl = int(st.get("min_ilvl", 35))
+            if min_ilvl > 0 and it.ilvl < min_ilvl:
+                return False
+            is_upgrading = False
 
         target_fams = st.get("target_families") or ([st["target_family"]] if st.get("target_family") else None)
         keep_fams = set(st.get("keep_families") or [])
@@ -891,6 +949,41 @@ class Crafter:
             return False
         chosen = candidates[0] if target_fams else self._r().choice(candidates)
         target_side = chosen.side
+
+        if is_upgrading:
+            # Sanguar Upgrading Forgemark upgrades chosen mod +1 tier (ignoring the ilvl 35 cap).
+            try:
+                _, fam_obj = self.pool.find_family(chosen.family)
+                tiers_asc = sorted(fam_obj["tiers"], key=lambda t: t[0])  # T1 first
+                cur_idx = next((i for i, t in enumerate(tiers_asc) if t[0] == chosen.tier), None)
+                if cur_idx is None or cur_idx == 0:
+                    return False  # already T1 or non-tiered
+                up_t = tiers_asc[cur_idx - 1]
+            except KeyError:
+                return False
+            self.pay(it, name, default=5.0)
+            it.remove(chosen)
+            if st.get("unrevealed_only", False):
+                it.mods.append(Mod(
+                    "__sanguar_upgrade__",
+                    target_side,
+                    up_t[0],
+                    up_t[1],
+                    0,
+                    f"Unrevealed Upgrading Forgemark ({name}:{chosen.family})",
+                    tags=[chosen.family],
+                    unrevealed=True,
+                    lo=up_t[2],
+                    hi=up_t[3],
+                ))
+                return True
+            val = self._r().randint(up_t[2], up_t[3])
+            it.mods.append(Mod(
+                chosen.family, target_side, up_t[0], up_t[1], val,
+                fam_obj["text"], fam_obj.get("tags", []),
+                fractured=True, lo=up_t[2], hi=up_t[3],
+            ))
+            return True
 
         default_ex = 55.0 if min_ilvl == 35 else (450.0 if min_ilvl >= 50 else 2.0)
         self.pay(it, name, default=default_ex)
@@ -920,19 +1013,66 @@ class Crafter:
         return True
 
     def op_reveal_forgemark(self, it: Item, st: dict[str, Any]) -> bool:
-        """Open all pending unrevealed Forgemarks at Varric's Reforging Bench into Fractured mods.
+        """Open all pending unrevealed Forgemarks, Upgrading Forgemarks, and Bloodmarks
+        at Varric's Reforging Bench into Fractured mods simultaneously.
 
-        In PoE 2 1.0 / 1.0.1 you can stack multiple Forgemarks onto distinct mods before
-        clicking Reveal once, which unveils and locks all pending veils as Fractured.
+        In PoE 2 1.0 / 1.0.1 you can stack multiple Forgemarks (+ up to 1 Bloodvial) onto
+        distinct mods before clicking Reveal once, locking all pending veils as Fractured.
         """
         if it.corrupted:
             return False
-        marks = [m for m in it.mods if m.family == "__forgemark__" and m.unrevealed]
+        marks = [
+            m for m in it.mods
+            if m.family in ("__forgemark__", "__sanguar_upgrade__", "__bloodmark__") and m.unrevealed
+        ]
         if not marks:
             return False
         revealed_any = False
         for mark in marks:
             target_side = mark.side
+            if mark.family == "__sanguar_upgrade__":
+                orig_fam = next(iter(mark.tags), None)
+                it.remove(mark)
+                if orig_fam and orig_fam in self.pool._by_family:
+                    _, fam_obj = self.pool.find_family(orig_fam)
+                    val = self._r().randint(mark.lo, mark.hi)
+                    it.mods.append(Mod(
+                        orig_fam, target_side, mark.tier, mark.ilvl, val,
+                        fam_obj["text"], fam_obj.get("tags", []),
+                        fractured=True, lo=mark.lo, hi=mark.hi,
+                    ))
+                    revealed_any = True
+                continue
+            if mark.family == "__bloodmark__":
+                bm_tag = next((t for t in mark.tags if t.startswith("conquerors_")), None)
+                pool_bms = st.get("candidates") or self.pool.raw.get("bloodmarks") or []
+                elig_bms = [b for b in pool_bms if int(b.get("ilvl", 65)) <= it.ilvl]
+                if bm_tag:
+                    tagged = [b for b in elig_bms if bm_tag in (b.get("tags") or ())]
+                    if tagged:
+                        elig_bms = tagged
+                it.remove(mark)
+                if not elig_bms:
+                    continue
+                weights = [max(1, int(b.get("weight", 1) or 1)) for b in elig_bms]
+                picked = self._r().choices(elig_bms, weights=weights, k=1)[0]
+                lo, hi = int(picked.get("lo", 1)), int(picked.get("hi", 1))
+                val = self._r().randint(min(lo, hi), max(lo, hi))
+                bm_tags = list(dict.fromkeys(["bloodmark", *(picked.get("tags") or ())]))
+                it.mods.append(Mod(
+                    str(picked.get("family", "bloodmark")),
+                    "suffix",
+                    1,
+                    int(picked.get("ilvl", mark.ilvl or 65)),
+                    val,
+                    str(picked.get("text", "Bloodmark Modifier")),
+                    bm_tags,
+                    fractured=True,
+                    lo=min(lo, hi),
+                    hi=max(lo, hi),
+                ))
+                revealed_any = True
+                continue
             min_ilvl = int(st.get("min_ilvl", mark.ilvl or 35))
             it.remove(mark)
             rolled = it.roll(
@@ -948,28 +1088,26 @@ class Crafter:
         return revealed_any
 
     def op_bloodvial(self, it: Item, st: dict[str, Any]) -> bool:
-        """PoE 2 1.0.1 Bloodvial (`Bloodvial of Eldra / Rithva / Sevira / Komaki`).
+        """PoE 2 1.0.1 Bloodvial (`Bloodvial of Eldra / Rithva / Sevira / Komaki`, `Bloodstone of Sevira`).
 
         Replaces a chosen non-fractured Suffix with a **Fractured** Bloodmark modifier from the
-        slot's Bloodmark pool. Enforces PoE 2 1.0.1 slot eligibility and item-level gates:
-        - `Bloodvial of Eldra` (`ilvl >= 65`): Helmet, Boots, Gloves, Body Armour, Shield, Focus, Buckler
-          (1.0.1 added Shield, Foci, and Buckler modifiers).
-        - `Bloodvial of Rithva` (`ilvl >= 65`): Amulets & Rings.
-        - `Bloodvial of Sevira` (`ilvl >= 75`): Amulets & Belts.
-        - `Bloodvial of Komaki` (`ilvl >= 65`): Weapons (incl. Sceptres; 1.0.1 fixed Sceptre Reforging).
+        slot's Bloodmark pool (or stacks an unrevealed Bloodmark veil via `unrevealed_only=True`
+        to reveal alongside Forgemarks via `op_reveal_forgemark`, max 1 Bloodmark per item).
+        Enforces PoE 2 1.0.1 slot eligibility, bloodmark faction tags, and item-level gates:
+        - `Bloodvial of Eldra` (`ilvl >= 65`): Helmet, Boots, Gloves, Body Armour, Shield, Focus, Buckler.
+        - `Bloodvial of Rithva` (`ilvl >= 65`): Amulets & Rings (`conquerors_maraketh_mod`).
+        - `Bloodvial of Sevira` (`ilvl >= 75`): Amulets & Belts (`conquerors_vampire_mod`).
+        - `Bloodvial of Komaki` (`ilvl >= 65`): Weapons incl. Sceptres (`conquerors_karui_mod`).
+        - `Bloodstone of Sevira` (`ilvl >= 0`): Jewels (`conquerors_vampire_jewel_mod`).
         """
         if it.corrupted or it.rarity != "rare":
             return False
         if any(m.fractured for m in it.mods):
             return False
+        if any(m.family == "__bloodmark__" for m in it.mods):
+            return False
         name = st.get("name") or st.get("bloodvial") or "Bloodvial of Eldra"
-        rule = BLOODVIAL_RULES.get(name)
-        if rule is None:
-            low = name.lower()
-            for full_name, r in BLOODVIAL_RULES.items():
-                if full_name.rsplit(" ", 1)[-1].lower() in low:
-                    rule = r
-                    break
+        rule = _resolve_bloodvial_rule(name)
         req_ilvl = int(rule["min_ilvl"]) if rule is not None else (75 if "Sevira" in name else 65)
         if it.ilvl < req_ilvl:
             return False
@@ -986,6 +1124,17 @@ class Crafter:
 
         pool_bms = st.get("candidates") or self.pool.raw.get("bloodmarks") or []
         elig_bms = [b for b in pool_bms if int(b.get("ilvl", 65)) <= it.ilvl]
+        bm_tag = rule.get("bloodmark_tag") if rule is not None else None
+        if bm_tag:
+            tagged = [b for b in elig_bms if bm_tag in (b.get("tags") or ())]
+            if tagged:
+                elig_bms = tagged
+            elif any(
+                any(str(t).startswith("conquerors_") for t in (b.get("tags") or ()))
+                for b in elig_bms
+            ):
+                # Pool has conquerors_* faction-tagged bloodmarks, none matching this Bloodvial
+                return False
         if not elig_bms:
             return False
 
@@ -1005,10 +1154,24 @@ class Crafter:
 
         self.pay(it, name, default=45.0)
         it.remove(chosen)
+        if st.get("unrevealed_only", False):
+            v_tags = [bm_tag] if bm_tag else []
+            it.mods.append(Mod(
+                "__bloodmark__",
+                "suffix",
+                0,
+                req_ilvl,
+                0,
+                f"Unrevealed Bloodmark ({name})",
+                v_tags,
+                unrevealed=True,
+            ))
+            return True
         weights = [max(1, int(b.get("weight", 1) or 1)) for b in elig_bms]
         picked = self._r().choices(elig_bms, weights=weights, k=1)[0]
         lo, hi = int(picked.get("lo", 1)), int(picked.get("hi", 1))
         val = self._r().randint(min(lo, hi), max(lo, hi))
+        bm_tags = list(dict.fromkeys(["bloodmark", *(picked.get("tags") or ())]))
         it.mods.append(Mod(
             str(picked.get("family", "bloodmark")),
             "suffix",
@@ -1016,7 +1179,7 @@ class Crafter:
             int(picked.get("ilvl", req_ilvl)),
             val,
             str(picked.get("text", "Bloodmark Modifier")),
-            ["bloodmark"],
+            bm_tags,
             fractured=True,
             lo=min(lo, hi),
             hi=max(lo, hi),

@@ -41,28 +41,28 @@
      4,
      33,
      60,
-     69,
+     79,
      1000
     ],
     [
      3,
      38,
-     70,
-     84,
+     80,
+     99,
      1000
     ],
     [
      2,
      46,
-     85,
-     99,
+     100,
+     119,
      1000
     ],
     [
      1,
      54,
-     100,
-     119,
+     120,
+     139,
      1000
     ]
    ]
@@ -541,21 +541,21 @@
     [
      8,
      1,
-     10,
-     20,
+     11,
+     32,
      800
     ],
     [
      7,
      11,
-     21,
-     40,
+     33,
+     60,
      800
     ],
     [
      6,
      18,
-     41,
+     61,
      84,
      800
     ],
@@ -1463,7 +1463,7 @@
     ],
     [
      2,
-     60,
+     55,
      50,
      59,
      1000
@@ -1487,25 +1487,18 @@
    ],
    "tiers": [
     [
-     3,
-     1,
      2,
-     3,
-     667
-    ],
-    [
-     2,
-     20,
-     4,
-     5,
-     667
+     21,
+     6,
+     7,
+     1000
     ],
     [
      1,
      38,
-     6,
      7,
-     666
+     8,
+     1000
     ]
    ]
   },
@@ -1519,25 +1512,18 @@
    ],
    "tiers": [
     [
-     3,
-     1,
      2,
-     3,
-     667
-    ],
-    [
-     2,
-     20,
-     4,
+     21,
      5,
-     667
+     6,
+     1000
     ],
     [
      1,
      38,
      6,
      7,
-     666
+     1000
     ]
    ]
   },
@@ -1551,43 +1537,43 @@
     [
      6,
      1,
-     2,
-     5,
+     4,
+     6,
      750
     ],
     [
      5,
-     10,
-     6,
-     13,
+     11,
+     7,
+     9,
      750
     ],
     [
      4,
-     21,
-     14,
-     21,
+     22,
+     10,
+     18,
      750
     ],
     [
      3,
-     32,
-     22,
-     29,
+     33,
+     19,
+     28,
      750
     ],
     [
      2,
-     43,
-     30,
-     39,
+     44,
+     29,
+     40,
      750
     ],
     [
      1,
      55,
-     40,
-     49,
+     41,
+     53,
      750
     ]
    ]
@@ -1608,37 +1594,37 @@
     ],
     [
      5,
-     10,
+     12,
      4,
-     6,
+     5,
      750
     ],
     [
      4,
-     21,
-     7,
+     23,
+     6,
      9,
      750
     ],
     [
      3,
-     32,
+     34,
      10,
-     12,
+     14,
      750
     ],
     [
      2,
-     43,
-     13,
+     45,
      15,
+     20,
      750
     ],
     [
      1,
      56,
-     16,
-     19,
+     21,
+     27,
      750
     ]
    ]
@@ -1750,6 +1736,22 @@
   }
  ],
  "essences": {
+  "Lesser Essence of Opulence": {
+   "side": "suffix",
+   "family": "rarity_s",
+   "ilvl": 3,
+   "lo": 6,
+   "hi": 10,
+   "crafted": true
+  },
+  "Essence of Opulence": {
+   "side": "suffix",
+   "family": "rarity_s",
+   "ilvl": 24,
+   "lo": 11,
+   "hi": 14,
+   "crafted": true
+  },
   "Greater Essence of Opulence": {
    "side": "suffix",
    "family": "rarity_s",
@@ -1758,12 +1760,36 @@
    "hi": 18,
    "crafted": true
   },
-  "Greater Essence of the Body": {
+  "Lesser Essence of the Body": {
+   "side": "prefix",
+   "family": "life",
+   "ilvl": 6,
+   "lo": 20,
+   "hi": 29,
+   "crafted": true
+  },
+  "Essence of the Body": {
    "side": "prefix",
    "family": "life",
    "ilvl": 38,
-   "lo": 70,
-   "hi": 84,
+   "lo": 80,
+   "hi": 99,
+   "crafted": true
+  },
+  "Lesser Essence of the Mind": {
+   "side": "prefix",
+   "family": "mana",
+   "ilvl": 16,
+   "lo": 25,
+   "hi": 34,
+   "crafted": true
+  },
+  "Essence of the Mind": {
+   "side": "prefix",
+   "family": "mana",
+   "ilvl": 46,
+   "lo": 80,
+   "hi": 89,
    "crafted": true
   },
   "Greater Essence of the Mind": {
@@ -1774,6 +1800,35 @@
    "hi": 104,
    "crafted": true
   },
+  "Perfect Essence of the Mind": {
+   "side": "prefix",
+   "family": "maximummanaincreasepercent",
+   "ilvl": 72,
+   "lo": 4,
+   "hi": 6,
+   "crafted": true,
+   "replaces": true,
+   "text": "#% increased maximum Mana",
+   "tags": [
+    "mana"
+   ]
+  },
+  "Lesser Essence of Ruin": {
+   "side": "suffix",
+   "family": "chaos_res",
+   "ilvl": 16,
+   "lo": 4,
+   "hi": 7,
+   "crafted": true
+  },
+  "Essence of Ruin": {
+   "side": "suffix",
+   "family": "chaos_res",
+   "ilvl": 30,
+   "lo": 8,
+   "hi": 11,
+   "crafted": true
+  },
   "Greater Essence of Ruin": {
    "side": "suffix",
    "family": "chaos_res",
@@ -1782,50 +1837,143 @@
    "hi": 19,
    "crafted": true
   },
+  "Lesser Essence of Insulation": {
+   "side": "suffix",
+   "family": "fire_res",
+   "ilvl": 12,
+   "lo": 11,
+   "hi": 15,
+   "crafted": true
+  },
+  "Essence of Insulation": {
+   "side": "suffix",
+   "family": "fire_res",
+   "ilvl": 36,
+   "lo": 21,
+   "hi": 25,
+   "crafted": true
+  },
   "Greater Essence of Insulation": {
    "side": "suffix",
    "family": "fire_res",
    "ilvl": 60,
-   "lo": 26,
-   "hi": 30,
+   "lo": 31,
+   "hi": 35,
+   "crafted": true
+  },
+  "Lesser Essence of Thawing": {
+   "side": "suffix",
+   "family": "cold_res",
+   "ilvl": 14,
+   "lo": 11,
+   "hi": 15,
+   "crafted": true
+  },
+  "Essence of Thawing": {
+   "side": "suffix",
+   "family": "cold_res",
+   "ilvl": 38,
+   "lo": 21,
+   "hi": 25,
    "crafted": true
   },
   "Greater Essence of Thawing": {
    "side": "suffix",
    "family": "cold_res",
    "ilvl": 60,
-   "lo": 26,
-   "hi": 30,
+   "lo": 31,
+   "hi": 35,
+   "crafted": true
+  },
+  "Lesser Essence of Grounding": {
+   "side": "suffix",
+   "family": "ltng_res",
+   "ilvl": 13,
+   "lo": 11,
+   "hi": 15,
+   "crafted": true
+  },
+  "Essence of Grounding": {
+   "side": "suffix",
+   "family": "ltng_res",
+   "ilvl": 37,
+   "lo": 21,
+   "hi": 25,
    "crafted": true
   },
   "Greater Essence of Grounding": {
    "side": "suffix",
    "family": "ltng_res",
    "ilvl": 60,
-   "lo": 26,
-   "hi": 30,
+   "lo": 31,
+   "hi": 35,
    "crafted": true
   },
-  "Perfect Essence of the Body": {
-   "side": "prefix",
-   "family": "life",
-   "ilvl": 54,
-   "lo": 100,
-   "hi": 119,
+  "Lesser Essence of the Infinite": {
+   "family": "str",
+   "outcomes": [
+    "str",
+    "dex",
+    "int"
+   ],
+   "side": "suffix",
+   "ilvl": 11,
+   "lo": 9,
+   "hi": 12,
+   "crafted": true
+  },
+  "Essence of the Infinite": {
+   "family": "str",
+   "outcomes": [
+    "str",
+    "dex",
+    "int"
+   ],
+   "side": "suffix",
+   "ilvl": 33,
+   "lo": 17,
+   "hi": 20,
    "crafted": true
   },
   "Greater Essence of the Infinite": {
-   "family": "all_attr",
+   "family": "str",
+   "outcomes": [
+    "str",
+    "dex",
+    "int"
+   ],
    "side": "suffix",
-   "ilvl": 50,
-   "lo": 10,
-   "hi": 13,
+   "ilvl": 55,
+   "lo": 25,
+   "hi": 27,
    "crafted": true
+  },
+  "Essence of Hysteria": {
+   "family": "mana_regen",
+   "side": "suffix",
+   "ilvl": 55,
+   "lo": 50,
+   "hi": 59,
+   "crafted": true,
+   "replaces": true
+  },
+  "Runic Alloy": {
+   "family": "runic_ward",
+   "side": "prefix",
+   "ilvl": 13,
+   "lo": 37,
+   "hi": 49,
+   "crafted": true,
+   "replaces": true,
+   "text": "+# to maximum Ward",
+   "tags": [
+    "runic_ward"
+   ]
   },
   "Swift Alloy": {
    "family": "attack_speed",
    "side": "suffix",
-   "ilvl": 65,
+   "ilvl": 45,
    "lo": 7,
    "hi": 9,
    "crafted": true,
@@ -1836,13 +1984,25 @@
     "speed"
    ]
   },
+  "Sovereign Alloy": {
+   "family": "resistance_mod_effect",
+   "side": "prefix",
+   "ilvl": 65,
+   "lo": 20,
+   "hi": 30,
+   "crafted": true,
+   "replaces": true,
+   "text": "#% increased Effect of Resistance Modifiers",
+   "tags": []
+  },
   "Essence of the Breach": {
    "family": "breach_max_quality",
    "side": "prefix",
-   "ilvl": 0,
+   "ilvl": 72,
    "lo": 20,
    "hi": 20,
    "crafted": true,
+   "fractured": true,
    "replaces": true,
    "text": "+#% to Maximum Quality",
    "tags": [],
@@ -1887,8 +2047,8 @@
     [
      "shock_mag",
      "#% increased Magnitude of Shock (Frenzy)",
-     10,
-     20
+     20,
+     30
     ]
    ]
   },
@@ -1941,8 +2101,8 @@
     [
      "ignite_mag",
      "#% increased Ignite Magnitude (Endurance)",
-     10,
-     20
+     20,
+     30
     ]
    ]
   },
@@ -1995,12 +2155,75 @@
     [
      "freeze_buildup",
      "#% increased Freeze Buildup (Power)",
-     10,
-     20
+     20,
+     30
     ]
    ]
   }
  },
+ "bloodmarks": [
+  {
+   "side": "suffix",
+   "ilvl": 65,
+   "weight": 1,
+   "family": "gem_level_wind",
+   "text": "+# to Level of all Wind Skill Gems",
+   "lo": 1,
+   "hi": 1,
+   "tags": [
+    "conquerors_maraketh_mod",
+    "gem"
+   ]
+  },
+  {
+   "side": "suffix",
+   "ilvl": 65,
+   "weight": 1,
+   "family": "enemy_ele_res_in_storms",
+   "text": "Enemies in your Storms have #% to all Elemental Resistances",
+   "lo": -25,
+   "hi": -15,
+   "tags": [
+    "conquerors_maraketh_mod"
+   ]
+  },
+  {
+   "side": "suffix",
+   "ilvl": 65,
+   "weight": 1,
+   "family": "skill_speed_in_storms",
+   "text": "#% increased Skill Speed while in Storm Skills you use yourself",
+   "lo": 10,
+   "hi": 12,
+   "tags": [
+    "conquerors_maraketh_mod"
+   ]
+  },
+  {
+   "side": "suffix",
+   "ilvl": 65,
+   "weight": 1,
+   "family": "armour_break_heavy_stun",
+   "text": "Break #% of Armour on Heavy Stunning an Enemy",
+   "lo": 10,
+   "hi": 25,
+   "tags": [
+    "conquerors_maraketh_mod"
+   ]
+  },
+  {
+   "side": "suffix",
+   "ilvl": 65,
+   "weight": 1,
+   "family": "spirit_reservation_efficiency",
+   "text": "#% increased Reservation Efficiency of Skills",
+   "lo": 5,
+   "hi": 10,
+   "tags": [
+    "conquerors_maraketh_mod"
+   ]
+  }
+ ],
  "bases": {
   "Gold Ring": {
    "implicit": "rarity",
@@ -2082,10 +2305,46 @@
    "max_prefix": 4,
    "max_suffix": 2
   },
+  "Gloam Ring": {
+   "implicit": "slots",
+   "lo": 1,
+   "hi": 1,
+   "max_quality": 20,
+   "max_prefix": 2,
+   "max_suffix": 4
+  },
+  "Penumbra Ring": {
+   "implicit": "slots",
+   "lo": 2,
+   "hi": 2,
+   "max_quality": 20,
+   "max_prefix": 5,
+   "max_suffix": 1
+  },
+  "Tenebrous Ring": {
+   "implicit": "slots",
+   "lo": 2,
+   "hi": 2,
+   "max_quality": 20,
+   "max_prefix": 1,
+   "max_suffix": 5
+  },
+  "Refined Breach Ring": {
+   "implicit": "max_quality",
+   "lo": 25,
+   "hi": 25,
+   "max_quality": 45
+  },
+  "Two-Stone Ring": {
+   "implicit": "dual_res",
+   "lo": 12,
+   "hi": 16,
+   "max_quality": 20
+  },
   "Kinetic Ring": {
    "implicit": "phys_att",
-   "lo": 8,
-   "hi": 21,
+   "lo": 9,
+   "hi": 12,
    "max_quality": 20
   }
  }
