@@ -125,7 +125,11 @@ poe2-craftsim run recipes/keyson_day3_attack_nolight.json --prices data/prices_l
 src/poe2_craftsim/
   model.py    # Item, Mod, Pool, Valuer, exact catalyst & min-ilvl math, Ctrl+C parser
   ops.py      # Full crafting engine (orbs, omens, essences/alloys, desecrate, gates)
-  exact.py    # Exact next-step probabilities & Bellman MDP single-craft solver
+  exact.py    # Public import path for the four exact-math modules below
+  odds.py     # Exact single-step hit probabilities & mod-blocking maths
+  next_action.py # Ranks the next crafting actions by exact odds and cost
+  sweetspot.py # Cheapest item level for a target mod
+  mdp.py      # Bellman MDP single-craft solver & policy rollout
   markov.py   # Exact absorbing Markov chain (Q, R) solver & stop-point counterfactuals
   coe2.py     # Craft of Exile 2 upstream multi-slot fetcher & pool ingester
   sim.py      # Profit-craft Monte Carlo batch funnel runner & sensitivity sweeps
@@ -143,6 +147,7 @@ tests/        # Unit, exact-vs-MC invariant, MDP-vs-rollout, Markov, CoE2, and C
 
 ```bash
 python -m unittest discover -s tests -v
+uvx ruff check .
 ```
 
 ## License
