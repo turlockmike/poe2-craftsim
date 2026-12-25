@@ -39,6 +39,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     simulate(
         args.recipe, PKG_ROOT, n=args.n, batch=args.batch, seed=args.seed,
         pscale=args.patient_scale, prices_override_path=args.prices,
+        recycle_3_to_1=args.recycle_3_to_1, bailout_value=args.bailout_value,
     )
 
 
@@ -51,6 +52,7 @@ def cmd_compare(args: argparse.Namespace) -> None:
         out.append(simulate(
             p, PKG_ROOT, n=args.n, batch=args.batch, seed=args.seed, quiet=True,
             pscale=args.patient_scale, prices_override_path=args.prices,
+            recycle_3_to_1=args.recycle_3_to_1, bailout_value=args.bailout_value,
         ))
     div = out[0]["div"]
     sort_key = "ev_floor" if args.sort == "floor" else "ev_patient"
@@ -229,10 +231,23 @@ def cmd_solve(args: argparse.Namespace) -> None:
     spec = load_json(resolve_path(args.spec, dirs))
     pool = Pool(load_json(resolve_path(spec.get("pool", "data/ring_pool.json"), dirs)))
     prices = load_prices(PKG_ROOT, spec, args.prices)
-    res = solve_mdp(spec, pool, prices, mc_rollouts=args.rollouts, seed=args.seed)
+    res = solve_mdp(
+        spec, pool, prices, mc_rollouts=args.rollouts, seed=args.seed,
+        recycle_3_to_1=args.recycle_3_to_1, bailout_value=args.bailout_value,
+    )
     div = res["div_ex"]
     print(f"== MDP Single-Craft Solver: {res['name']}  (1 div = {div:.0f} ex)")
     print(f"  Base: {res['base']} i{res['ilvl']} (base cost {fmt(res['base_cost_ex'], div)})")
+    if res.get("recycle_3_to_1") or res.get("bailout_value_ex", 0.0) > 0.0:
+        parts = []
+        if res.get("recycle_3_to_1"):
+            parts.append("3-to-1 Reforging Bench")
+        if res.get("bailout_value_ex", 0.0) > 0.0:
+            parts.append(f"bailout {fmt(res['bailout_value_ex'], div)}")
+        print(
+            f"  Recovery: {', '.join(parts)}"
+            f" (effective restart cost {fmt(res['effective_restart_cost_ex'], div)})"
+        )
     print(f"  Exact optimal expected cost V*:  {fmt(res['expected_cost_ex'], div)}")
     print(
         f"  Rollout cost distribution (n={args.rollouts}):"
@@ -258,6 +273,7 @@ def cmd_sensitivity(args: argparse.Namespace) -> None:
     rows = run_sensitivity(
         args.recipe, PKG_ROOT, args.currency, mults, n=args.n, batch=args.batch,
         seed=args.seed, prices_override_path=args.prices,
+        recycle_3_to_1=args.recycle_3_to_1, bailout_value=args.bailout_value,
     )
     div = rows[0]["div"]
     print(f"== Sensitivity: {rows[0]['name']} — sweeping {args.currency!r} (n={args.n}, batch={args.batch})")
@@ -327,9 +343,18 @@ def cmd_ingest_slot(args: argparse.Namespace) -> None:
 def cmd_markov(args: argparse.Namespace) -> None:
     dirs = [os.getcwd(), PKG_ROOT]
     recipe = load_json(resolve_path(args.chain, dirs))
-    res = evaluate_markov_recipe(recipe)
+    res = evaluate_markov_recipe(
+        recipe, recycle_3_to_1=args.recycle_3_to_1, bailout_value=args.bailout_value,
+    )
     div = float(recipe.get("div_ex", args.div_ex))
     print(f"== Exact Absorbing Markov Chain: {res['name']}  (1 div = {div:.0f} ex)")
+    if res.get("recycle_3_to_1") or res.get("bailout_value", 0.0) > 0.0:
+        parts = []
+        if res.get("recycle_3_to_1"):
+            parts.append("3-to-1 Reforging Bench")
+        if res.get("bailout_value", 0.0) > 0.0:
+            parts.append(f"bailout {fmt(res['bailout_value'], div)}")
+        print(f"  Recovery:        {', '.join(parts)}")
     print(f"  Expected cost:   {fmt(res['expected_cost'], div)}")
     print(f"  Expected reward: {fmt(res['expected_reward'], div)}")
     print(f"  Expected EV:     {fmt(res['expected_value'], div)}")
@@ -352,6 +377,7 @@ def cmd_markov(args: argparse.Namespace) -> None:
 def cmd_stops(args: argparse.Namespace) -> None:
     res = analyze_funnel_stops(
         args.recipe, PKG_ROOT, n=args.n, seed=args.seed, prices_override_path=args.prices,
+        recycle_3_to_1=args.recycle_3_to_1, bailout_value=args.bailout_value,
     )
     div = res["div_ex"]
     print(f"== Funnel Gate Stop-Point Counterfactuals: {res['name']}  (n={res['n']}, 1 div = {div:.0f} ex)")
@@ -379,6 +405,20 @@ def main(argv: list[str] | None = None) -> None:
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    def _add_recovery_flags(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--recycle-3-to-1",
+            action="store_true",
+            default=None,
+            help="Enable PoE 2 3-to-1 Reforging Bench recycling on uncorrupted bricked bases (amortizes restart base cost by 2/3)",
+        )
+        p.add_argument(
+            "--bailout-value",
+            type=float,
+            default=None,
+            help="Off-meta partial-hit resale bailout value (in ex) when abandoning/bricking a craft",
+        )
+
     a = sub.add_parser("run", help="Run Monte Carlo profit-craft batch simulation")
     a.add_argument("recipe")
     a.add_argument("--n", type=int, default=20000)
@@ -386,6 +426,7 @@ def main(argv: list[str] | None = None) -> None:
     a.add_argument("--seed", type=int)
     a.add_argument("--prices", help="Override prices JSON (e.g. data/prices_live.json)")
     a.add_argument("--patient-scale", type=float, default=1.0, help="Haircut multiplier on patient prices")
+    _add_recovery_flags(a)
     a.set_defaults(fn=cmd_run)
 
     a = sub.add_parser("compare", help="Compare multiple profit-craft recipes side by side")
@@ -397,6 +438,7 @@ def main(argv: list[str] | None = None) -> None:
     a.add_argument("--patient-scale", type=float, default=1.0)
     a.add_argument("--sort", choices=("patient", "floor"), default="patient")
     a.add_argument("--json", help="Save JSON summary to path")
+    _add_recovery_flags(a)
     a.set_defaults(fn=cmd_compare)
 
     a = sub.add_parser("trace", help="Trace individual crafted items step by step")
@@ -442,6 +484,7 @@ def main(argv: list[str] | None = None) -> None:
     a.add_argument("--rollouts", type=int, default=10000)
     a.add_argument("--seed", type=int, default=42)
     a.add_argument("--max-states", type=int, default=25)
+    _add_recovery_flags(a)
     a.set_defaults(fn=cmd_solve)
 
     a = sub.add_parser("sensitivity", help="Sweep a currency price to find profit-craft breakeven")
@@ -452,6 +495,7 @@ def main(argv: list[str] | None = None) -> None:
     a.add_argument("--batch", type=int, default=20)
     a.add_argument("--seed", type=int, default=42)
     a.add_argument("--prices", help="Override prices JSON")
+    _add_recovery_flags(a)
     a.set_defaults(fn=cmd_sensitivity)
 
     a = sub.add_parser("value", help="Value a pasted or semicolon-separated item against valuation rules")
@@ -483,6 +527,7 @@ def main(argv: list[str] | None = None) -> None:
     a = sub.add_parser("markov", help="Solve an explicit absorbing Markov chain recipe analytically + stop counterfactuals")
     a.add_argument("chain", help="Markov chain JSON file (e.g. chains/attack_ring_markov.json)")
     a.add_argument("--div-ex", type=float, default=120.0)
+    _add_recovery_flags(a)
     a.set_defaults(fn=cmd_markov)
 
     a = sub.add_parser("stops", help="Analyze stop-and-sell counterfactuals at every gate of a profit-craft funnel")
@@ -490,6 +535,7 @@ def main(argv: list[str] | None = None) -> None:
     a.add_argument("--n", type=int, default=15000)
     a.add_argument("--seed", type=int, default=42)
     a.add_argument("--prices", help="Override prices JSON")
+    _add_recovery_flags(a)
     a.set_defaults(fn=cmd_stops)
 
     args = ap.parse_args(argv)

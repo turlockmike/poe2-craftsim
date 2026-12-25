@@ -48,6 +48,11 @@ Example output (`run`):
 
 ```bash
 poe2-craftsim solve targets/attack_ring_day3.json
+
+# Include 3-to-1 Reforging Bench recycling (amortizes uncorrupted base restarts by 2/3)
+# and/or off-meta partial-hit resale bailout in solve, markov, run, compare, or stops:
+poe2-craftsim solve targets/attack_ring_day3.json --recycle-3-to-1 --bailout-value 25
+poe2-craftsim run recipes/keyson_day3_attack_nolight.json --n 20000 --recycle-3-to-1 --bailout-value 25
 ```
 
 Computes exact optimal expected cost `V*`, compares against trade `buy_price`, prints the optimal move at every reachable state, and rolls out 10,000 crafts to report `p10 / median / p90 / p95` cost variance.
@@ -115,6 +120,7 @@ poe2-craftsim run recipes/keyson_day3_attack_nolight.json --prices data/prices_l
 | **Desecration (Well of Souls)** | Exact 3-choice weighted-without-replacement math across distinct families. Plain bones roll combined normal + Lich mods (empirical default `lich_weight=2500`); faction omens (`Sovereign`/Ulaman, `Liege`/Amanamu, `Blackblooded`/Kurgal) work on Preserved/Ancient Collarbone & Jawbone (Jewellery, Quivers, and Weapons including Swords, Traps, and Daggers fixed in 1.0.1 — never Rib or Gnawed bones). `Omen of Abyssal Echoes` is always consumed upfront on reveal once activated; `Omen of Light` retries remove only the desecrated mod. Note: Atlas `Armaments of Evil` (1.0.1) adds a multichoice drop option for Tier 5 Abyssal Rares with normal maximum sockets (`1S` Gloves/Boots/Helms, `2S` Body Armour — NOT Exceptional `+1`-socket `2S`/`3S` bases) so players who want non-Desecrated T5 rares can opt out of forced Desecration. |
 | **Essences & Alloys** | **ALL Essences** (Lesser, Normal, Greater, Perfect, Corrupted, and 1.0.1 Sanguar-exclusive `Essence of the Sanguar` [Wands & Staves, Suffix i63 `20-30%`] / `Bloodbound Essence` [14 Martial Weapons incl. Traps, Suffix i63 `21-27%`]) & Verisium Alloys stamp `{ Crafted }` and consume the 1/1 Crafted mod cap (expandable to 2 via `Astrid's Creativity`). Lesser/Normal/Greater upgrade Normal/Magic→Rare; Perfect/Corrupted/Sanguar/Alloy swap one mod on a Rare item respecting `Sinistral`/`Dextral Crystallisation`. `Essence of the Breach` (Rings & Amulets, Prefix i72) adds `{ Fractured, Crafted }` `+20% to Maximum Quality` (self-fracturing; unlocks 40% on standard bases and 60% on Breach Ring). |
 | **Alchemy, Chaos, Annul, Whittling, Fracturing** | Patch 0.5 `Orb of Alchemy` upgrades Normal or wipes Magic → 4-mod Rare (`Sinistral`/`Dextral Alchemy` supported). `Omen of Whittling` pairs with Chaos Orb (removes lowest-ilvl non-fractured mod + rolls replacement). `Fracturing Orb` enforces `>= 4` fracturable (non-desecrated, non-unrevealed) explicit mods. Legacy `homogenise=True` (removed in Patch 0.4) emits a deprecation warning. |
+| **3-to-1 Reforging Recovery & Bailout** | `effective_restart_cost_with_3_to_1` amortizes uncorrupted bricked base restarts by `2/3` (every 3 bricks of the same base & ilvl reforge into 1 fresh base, saving up to 33.3% on expensive `i82+` / Breach / Ancestral bases; corrupted bricks are guarded as ineligible). `effective_bailout_value` takes the better of 3-to-1 salvage vs. off-meta partial-hit trade resale (`--recycle-3-to-1`, `--bailout-value`, and `partial_hit_resale`) across `solve_mdp`, `evaluate_markov_recipe`, and `simulate`. |
 | **Special Ring, Jewel & 1.0.1 Bases** | `Gold`, `Prismatic`, `Amethyst`, `Breach` (40% cap), `Refined Breach` (45% cap), `Dusk` (4P/2S), `Gloam` (2P/4S), `Penumbra` (5P/1S), `Tenebrous` (1P/5S), `Kinetic`, `Two-Stone`, `Lament Amulet` (2P/3S), Jewels (2P/2S, `Preserved Cranium`), plus 1.0.1 `Enriched Crimson Amulet` (`1.5–3%` Life Regen/s), `Enriched Bloodstone Amulet` (`5–7%` inc Max Life), and `Bat Idol` (`Limited to: 1`, Boots/Sceptre) metadata (`PATCH_1_0_1_ITEMS`). |
 
 ---

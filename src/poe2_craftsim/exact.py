@@ -15,6 +15,11 @@ The code lives in `odds`, `next_action`, `sweetspot` and `mdp`; this module keep
 original `poe2_craftsim.exact` import path working.
 """
 from .mdp import solve_mdp
+from .model import (
+    effective_bailout_value,
+    effective_restart_cost_with_3_to_1,
+    recycle_3_to_1_salvage_value,
+)
 from .next_action import compare_next_actions
 from .odds import (
     TargetMod,
@@ -31,9 +36,12 @@ __all__ = [
     "compare_next_actions",
     "compute_block_summary",
     "confidence_tries",
+    "effective_bailout_value",
+    "effective_restart_cost_with_3_to_1",
     "exact_add_distribution",
     "exact_desecrate_hit_prob",
     "exact_double_exalt_hit_prob",
     "find_ilvl_sweetspot",
+    "recycle_3_to_1_salvage_value",
     "solve_mdp",
 ]

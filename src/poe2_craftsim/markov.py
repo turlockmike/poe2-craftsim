@@ -27,7 +27,7 @@ import os
 import random
 from typing import Any
 
-from .model import Pool, Valuer, load_json
+from .model import Pool, Valuer, effective_bailout_value, load_json
 from .ops import Crafter
 from .sim import load_prices, resolve_path
 
@@ -116,7 +116,13 @@ def solve_absorbing_chain(
     }
 
 
-def evaluate_markov_recipe(recipe: dict[str, Any]) -> dict[str, Any]:
+def evaluate_markov_recipe(
+    recipe: dict[str, Any],
+    recycle_3_to_1: bool | None = None,
+    bailout_value: float | None = None,
+    partial_hit_resale: dict[str, float] | float | None = None,
+    corrupted: bool | None = None,
+) -> dict[str, Any]:
     """Evaluate a state-machine crafting recipe JSON analytically (zero sampling noise).
 
     Recipe schema:
@@ -126,6 +132,12 @@ def evaluate_markov_recipe(recipe: dict[str, Any]) -> dict[str, Any]:
       "absorbing_states": ["WIN", "BRICK"],
       "start_state": "A",
       "base_cost": 45,
+      "recycle_3_to_1": false,          # optional: 3-to-1 Reforging Bench recovery on non-corrupted bricks
+      "bailout_value": 0.0,             # optional: off-meta resale floor on bricked states
+      "partial_hit_resale": {},         # optional: {state: resale_ex} or scalar for brick/mid states
+      "corrupted": false,               # optional: corrupted items cannot use 3-to-1 Reforging Bench
+      "brick_states": ["BRICK"],        # optional: explicit list of brick absorbing states
+      "corrupted_states": [],           # optional: explicit list of corrupted absorbing states
       "policy": {
         "A": {"action": "Exalt", "cost": 10, "outcomes": [{"target": "B", "p": 0.3}, {"target": "BRICK", "p": 0.7}]},
         "B": {"action": "Collarbone", "cost": 75, "outcomes": [{"target": "WIN", "p": 0.4}, {"target": "B", "p": 0.6}]}
@@ -141,6 +153,15 @@ def evaluate_markov_recipe(recipe: dict[str, Any]) -> dict[str, Any]:
     policy = recipe["policy"]
     values = recipe.get("value", {})
     stop_values = recipe.get("stop_value", {})
+
+    use_recycle = bool(recipe.get("recycle_3_to_1", False)) if recycle_3_to_1 is None else bool(recycle_3_to_1)
+    is_corrupted = bool(recipe.get("corrupted", False)) if corrupted is None else bool(corrupted)
+    base_bailout = float(recipe.get("bailout_value", 0.0)) if bailout_value is None else float(bailout_value)
+    phr_spec = recipe.get("partial_hit_resale") if partial_hit_resale is None else partial_hit_resale
+    if base_bailout < 0.0:
+        raise ValueError(f"bailout_value must be non-negative, got {base_bailout!r}")
+    explicit_bricks = set(recipe.get("brick_states", ()))
+    corrupted_states = set(recipe.get("corrupted_states", ()))
 
     t_idx = {s: i for i, s in enumerate(t_states)}
     a_idx = {s: i for i, s in enumerate(a_states)}
@@ -168,7 +189,41 @@ def evaluate_markov_recipe(recipe: dict[str, Any]) -> dict[str, Any]:
         if abs(p_sum - 1.0) > 1e-5:
             raise ValueError(f"Outcome probabilities for state {s!r} sum to {p_sum:.6f}, expected 1.0")
 
-    val_vec = [float(values.get(s, 0.0)) for s in a_states]
+    val_vec: list[float] = []
+    for s in a_states:
+        orig_v = float(values.get(s, 0.0))
+        low_s = s.lower()
+        is_brick = (
+            (s in explicit_bricks)
+            if explicit_bricks
+            else any(k in low_s for k in ("brick", "fail", "loss", "miss"))
+        )
+        s_corrupted = is_corrupted or (s in corrupted_states) or ("corrupt" in low_s)
+        if isinstance(phr_spec, dict):
+            s_phr = float(phr_spec.get(s, 0.0))
+        elif phr_spec is not None:
+            is_partial = is_brick or any(k in low_s for k in ("mid", "partial", "salvage"))
+            s_phr = float(phr_spec) if is_partial else 0.0
+        else:
+            s_phr = 0.0
+        if s_phr < 0.0:
+            raise ValueError(f"partial_hit_resale must be non-negative, got {s_phr!r}")
+
+        if is_brick:
+            recovery = effective_bailout_value(
+                base_cost,
+                bailout_value=base_bailout,
+                recycle_3_to_1=use_recycle,
+                corrupted=s_corrupted,
+                partial_hit_resale=s_phr,
+            )
+            eff_v = max(orig_v, recovery)
+        elif s_phr > 0.0:
+            eff_v = max(orig_v, s_phr)
+        else:
+            eff_v = orig_v
+        val_vec.append(eff_v)
+
     sol = solve_absorbing_chain(Q, R, cost, val_vec)
     s0 = t_idx[start]
 
@@ -231,6 +286,10 @@ def evaluate_markov_recipe(recipe: dict[str, Any]) -> dict[str, Any]:
         "expected_cost": baseline_cost,
         "expected_reward": baseline_reward,
         "expected_value": baseline_ev,
+        "recycle_3_to_1": use_recycle,
+        "bailout_value": base_bailout,
+        "corrupted": is_corrupted,
+        "effective_absorbing_values": {a_states[k]: val_vec[k] for k in range(a)},
         "absorption_probabilities": {a_states[k]: sol["B"][s0][k] for k in range(a)},
         "expected_visits": {t_states[j]: sol["N"][s0][j] for j in range(t)},
         "state_continue_ev": {t_states[j]: sol["ev"][j] for j in range(t)},
@@ -244,6 +303,9 @@ def analyze_funnel_stops(
     n: int = 15000,
     seed: int = 42,
     prices_override_path: str | None = None,
+    recycle_3_to_1: bool | None = None,
+    bailout_value: float | None = None,
+    partial_hit_resale: float | None = None,
 ) -> dict[str, Any]:
     """Compute stop-and-sell counterfactuals at every named `gate` of a profit-craft funnel.
 
@@ -262,6 +324,11 @@ def analyze_funnel_stops(
     div = prices.get("Divine Orb", 120.0)
     rng = random.Random(seed)
     cr = Crafter(recipe, pool, valuer, prices, rng=rng)
+    use_recycle = bool(recipe.get("recycle_3_to_1", False)) if recycle_3_to_1 is None else bool(recycle_3_to_1)
+    base_bailout = float(recipe.get("bailout_value", 0.0)) if bailout_value is None else float(bailout_value)
+    phr = float(recipe.get("partial_hit_resale", 0.0)) if partial_hit_resale is None else float(partial_hit_resale)
+    base_cost = float(recipe.get("start", {}).get("cost", 0.0))
+    has_recovery = use_recycle or base_bailout > 0.0 or phr > 0.0
 
     steps = recipe.get("steps", [])
     gate_stats: dict[str, dict[str, Any]] = {}
@@ -299,6 +366,16 @@ def analyze_funnel_stops(
                 snapshots.append((gname, it.cost, ifl, ipa))
 
         final_fl, final_pa, _ = valuer.value(it)
+        if has_recovery:
+            rec = effective_bailout_value(
+                base_cost,
+                bailout_value=base_bailout,
+                recycle_3_to_1=use_recycle,
+                corrupted=bool(it.corrupted),
+                partial_hit_resale=phr,
+            )
+            final_fl = max(final_fl, rec)
+            final_pa = max(final_pa, rec)
         final_cost = it.cost
 
         for gname, cost_at_gate, ifl, ipa in snapshots:

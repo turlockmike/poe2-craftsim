@@ -441,6 +441,93 @@ def catalyst_scaled(value: float, quality: float, has_tag: bool) -> int:
     return int(math.floor(value * (100.0 + quality) / 100.0 + 1e-9))
 
 
+def effective_restart_cost_with_3_to_1(
+    base_cost: float,
+    recycle_3_to_1: bool = False,
+    corrupted: bool = False,
+    reforge_fee: float = 0.0,
+) -> float:
+    """Effective replacement base cost with PoE 2 3-to-1 Reforging Bench recycling.
+
+    Placing 3 uncorrupted bricked items of the same base type and item level into
+    the Reforging Bench yields 1 fresh uncorrupted base of the same base type and
+    minimum item level. Amortized across restarts, every 3 bricks return 1 fresh
+    base, reducing effective replacement base cost by ``1/3`` to ``base_cost * (2/3)``
+    (saving up to 33.3% on expensive ``i82+`` / Breach / Ancestral bases).
+
+    Guards:
+    - When ``recycle_3_to_1`` is False, returns ``base_cost`` unchanged.
+    - When ``corrupted`` is True, returns ``base_cost`` unchanged (corrupted items
+      cannot be placed in the Reforging Bench).
+    - Negative ``base_cost`` or ``reforge_fee`` raises ``ValueError``.
+    """
+    cost = float(base_cost)
+    fee = float(reforge_fee)
+    if cost < 0.0:
+        raise ValueError(f"base_cost must be non-negative, got {base_cost!r}")
+    if fee < 0.0:
+        raise ValueError(f"reforge_fee must be non-negative, got {reforge_fee!r}")
+    if not recycle_3_to_1 or corrupted:
+        return cost
+    return cost * (2.0 / 3.0) + fee
+
+
+def recycle_3_to_1_salvage_value(
+    base_cost: float,
+    recycle_3_to_1: bool = False,
+    corrupted: bool = False,
+    reforge_fee: float = 0.0,
+) -> float:
+    """Per-brick salvage credit recovered from 3-to-1 Reforging Bench recycling.
+
+    Returns ``max(0.0, base_cost / 3.0 - reforge_fee)`` when ``recycle_3_to_1`` is
+    enabled and the brick is uncorrupted; otherwise ``0.0``.
+    """
+    cost = float(base_cost)
+    fee = float(reforge_fee)
+    if cost < 0.0:
+        raise ValueError(f"base_cost must be non-negative, got {base_cost!r}")
+    if fee < 0.0:
+        raise ValueError(f"reforge_fee must be non-negative, got {reforge_fee!r}")
+    if not recycle_3_to_1 or corrupted:
+        return 0.0
+    return max(0.0, cost / 3.0 - fee)
+
+
+def effective_bailout_value(
+    base_cost: float = 0.0,
+    bailout_value: float = 0.0,
+    recycle_3_to_1: bool = False,
+    corrupted: bool = False,
+    reforge_fee: float = 0.0,
+    partial_hit_resale: float = 0.0,
+) -> float:
+    """Optimal recovery value realized from an abandoned or bricked craft.
+
+    Compares off-meta partial-hit trade resale (``max(bailout_value, partial_hit_resale)``)
+    against 3-to-1 Reforging Bench base salvage (``base_cost / 3 - reforge_fee`` for
+    uncorrupted bases) and returns the higher option, since a bricked item can either
+    be sold on trade OR fed into the Reforging Bench, never both.
+    """
+    cost = float(base_cost)
+    bv = float(bailout_value)
+    phr = float(partial_hit_resale)
+    fee = float(reforge_fee)
+    if cost < 0.0:
+        raise ValueError(f"base_cost must be non-negative, got {base_cost!r}")
+    if bv < 0.0:
+        raise ValueError(f"bailout_value must be non-negative, got {bailout_value!r}")
+    if phr < 0.0:
+        raise ValueError(f"partial_hit_resale must be non-negative, got {partial_hit_resale!r}")
+    if fee < 0.0:
+        raise ValueError(f"reforge_fee must be non-negative, got {reforge_fee!r}")
+    resale = max(bv, phr)
+    salvage = recycle_3_to_1_salvage_value(
+        cost, recycle_3_to_1=recycle_3_to_1, corrupted=corrupted, reforge_fee=fee
+    )
+    return max(resale, salvage)
+
+
 class Mod:
     __slots__ = (
         "family", "side", "tier", "ilvl", "value", "lo", "hi", "text", "tags",

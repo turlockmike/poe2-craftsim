@@ -101,6 +101,7 @@ class Crafter:
         it.cost += float(s.get("cost", 0))
         it.quality = float(s.get("quality", 0))
         it.quality_tag = s.get("quality_tag")
+        it.corrupted = bool(s.get("corrupted", False))
         for spec in s.get("mods", []):
             self.add_specified(it, spec)
         it.rarity = s.get(

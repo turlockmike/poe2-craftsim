@@ -7,7 +7,7 @@ import statistics
 from collections import Counter
 from typing import Any
 
-from .model import Pool, Valuer, load_json
+from .model import Pool, Valuer, effective_bailout_value, load_json
 from .ops import Crafter
 
 
@@ -67,6 +67,10 @@ def simulate(
     pscale: float = 1.0,
     prices_override_path: str | None = None,
     price_overrides: dict[str, float] | None = None,
+    recycle_3_to_1: bool | None = None,
+    bailout_value: float | None = None,
+    partial_hit_resale: float | None = None,
+    corrupted: bool | None = None,
 ) -> dict[str, Any]:
     search_dirs = [os.getcwd(), root_dir, os.path.dirname(os.path.abspath(recipe_path))]
     recipe = load_json(resolve_path(recipe_path, search_dirs))
@@ -78,12 +82,45 @@ def simulate(
     div = prices.get("Divine Orb", 120.0)
     rng = random.Random(seed) if seed is not None else random.Random()
 
+    use_recycle = bool(recipe.get("recycle_3_to_1", False)) if recycle_3_to_1 is None else bool(recycle_3_to_1)
+    is_corrupted = bool(recipe.get("corrupted", False)) if corrupted is None else bool(corrupted)
+    base_bailout = float(recipe.get("bailout_value", 0.0)) if bailout_value is None else float(bailout_value)
+    phr = float(recipe.get("partial_hit_resale", 0.0)) if partial_hit_resale is None else float(partial_hit_resale)
+    base_cost = float(recipe.get("start", {}).get("cost", 0.0))
+    has_recovery = use_recycle or base_bailout > 0.0 or phr > 0.0
+    # Validate recovery parameters eagerly even when n == 0.
+    base_recovery = effective_bailout_value(
+        base_cost,
+        bailout_value=base_bailout,
+        recycle_3_to_1=use_recycle,
+        corrupted=is_corrupted,
+        partial_hit_resale=phr,
+    )
+
     cr = Crafter(recipe, pool, valuer, prices, rng=rng)
     rows: list[tuple[float, float, float, str, str, str]] = []
+    recovered_floor_cnt = 0
+    recovered_patient_cnt = 0
     for _ in range(n):
         it = cr.craft()
         fl, pa, rule = valuer.value(it)
-        rows.append((it.cost, fl, pa * pscale, rule, it.stage_reached, it.exit_reason))
+        pa_s = pa * pscale
+        if has_recovery:
+            it_corrupted = is_corrupted or bool(it.corrupted)
+            rec = effective_bailout_value(
+                base_cost,
+                bailout_value=base_bailout,
+                recycle_3_to_1=use_recycle,
+                corrupted=it_corrupted,
+                partial_hit_resale=phr,
+            )
+            if rec > fl:
+                fl = rec
+                recovered_floor_cnt += 1
+            if rec > pa_s:
+                pa_s = rec
+                recovered_patient_cnt += 1
+        rows.append((it.cost, fl, pa_s, rule, it.stage_reached, it.exit_reason))
 
     costs = [r[0] for r in rows]
     floors = [r[1] for r in rows]
@@ -144,6 +181,13 @@ def simulate(
         rule_meta=rule_meta,
         funnel=funnel,
         div=div,
+        recycle_3_to_1=use_recycle,
+        bailout_value=base_bailout,
+        partial_hit_resale=phr,
+        corrupted=is_corrupted,
+        effective_bailout_ex=base_recovery,
+        recovery_rate_floor=(recovered_floor_cnt / n) if n > 0 else 0.0,
+        recovery_rate_patient=(recovered_patient_cnt / n) if n > 0 else 0.0,
     )
 
     if batch > 1:
@@ -169,6 +213,19 @@ def simulate(
 def print_result(res: dict[str, Any]) -> None:
     div = res["div"]
     print(f"== {res['name']}  (n={res['n']}, 1 div = {div:.0f} ex)")
+    if res.get("recycle_3_to_1") or res.get("bailout_value", 0.0) > 0.0 or res.get("partial_hit_resale", 0.0) > 0.0:
+        parts = []
+        if res.get("recycle_3_to_1"):
+            parts.append("3-to-1 reforge" + (" (blocked: corrupted)" if res.get("corrupted") else ""))
+        if res.get("bailout_value", 0.0) > 0.0:
+            parts.append(f"bailout {fmt(res['bailout_value'], div)}")
+        if res.get("partial_hit_resale", 0.0) > 0.0:
+            parts.append(f"partial resale {fmt(res['partial_hit_resale'], div)}")
+        print(
+            f"  recovery        {', '.join(parts)}"
+            f"  (floor {fmt(res.get('effective_bailout_ex', 0.0), div)},"
+            f" triggered {res.get('recovery_rate_floor', 0.0):.1%} fl / {res.get('recovery_rate_patient', 0.0):.1%} pat)"
+        )
     print(f"  cost/ring       {fmt(res['cost'], div):>12}   (p90 single cost {fmt(res['cost_p90'], div)})")
     print(f"  sale floor      {fmt(res['floor'], div):>12}   EV {fmt(res['ev_floor'], div):>10}  ({res['roi_floor']:+.0%} ROI)  P(profit) {res['p_profit_floor']:.0%}")
     print(f"  sale patient    {fmt(res['patient'], div):>12}   EV {fmt(res['ev_patient'], div):>10}  ({res['roi_patient']:+.0%} ROI)  P(profit) {res['p_profit_patient']:.0%}")
@@ -206,6 +263,9 @@ def run_sensitivity(
     batch: int = 20,
     seed: int = 42,
     prices_override_path: str | None = None,
+    recycle_3_to_1: bool | None = None,
+    bailout_value: float | None = None,
+    partial_hit_resale: float | None = None,
 ) -> list[dict[str, Any]]:
     search_dirs = [os.getcwd(), root_dir]
     recipe = load_json(resolve_path(recipe_path, search_dirs))
@@ -219,6 +279,8 @@ def run_sensitivity(
         res = simulate(
             recipe_path, root_dir, n=n, batch=batch, seed=seed, quiet=True,
             prices_override_path=prices_override_path, price_overrides={currency: val},
+            recycle_3_to_1=recycle_3_to_1, bailout_value=bailout_value,
+            partial_hit_resale=partial_hit_resale,
         )
         res["sweep_mult"] = mult
         res["sweep_price"] = val

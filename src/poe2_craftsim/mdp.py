@@ -11,6 +11,8 @@ from .model import (
     Item,
     Mod,
     Pool,
+    effective_bailout_value,
+    effective_restart_cost_with_3_to_1,
 )
 from .odds import (
     TargetMod,
@@ -66,14 +68,15 @@ def _dist_to_transitions(
     return list(agg.items())
 
 
-def _value_iteration(
+def _value_iteration_checked(
     states: list[MdpState],
     transitions: dict[MdpState, list[Action]],
     goal_mask: int,
-) -> tuple[dict[MdpState, float], dict[MdpState, Action]]:
-    """Return the cheapest expected cost to finish from every state, and the action that achieves it."""
+) -> tuple[dict[MdpState, float], dict[MdpState, Action], bool]:
+    """Return `(V, policy, converged)` via Bellman value iteration."""
     V: dict[MdpState, float] = {st: (0.0 if st[1] == goal_mask else INF) for st in states}
     policy: dict[MdpState, Action] = {}
+    converged = False
     for _ in range(400):
         max_delta = 0.0
         for st in states:
@@ -92,7 +95,18 @@ def _value_iteration(
                 V[st] = best_v
                 policy[st] = best_act
         if max_delta < 1e-4:
+            converged = True
             break
+    return V, policy, converged
+
+
+def _value_iteration(
+    states: list[MdpState],
+    transitions: dict[MdpState, list[Action]],
+    goal_mask: int,
+) -> tuple[dict[MdpState, float], dict[MdpState, Action]]:
+    """Return the cheapest expected cost to finish from every state, and the action that achieves it."""
+    V, policy, _ = _value_iteration_checked(states, transitions, goal_mask)
     return V, policy
 
 
@@ -205,6 +219,10 @@ def solve_mdp(
     prices: dict[str, float],
     mc_rollouts: int = 10000,
     seed: int = 42,
+    recycle_3_to_1: bool | None = None,
+    bailout_value: float | None = None,
+    partial_hit_resale: dict[int, float] | dict[str, float] | float | None = None,
+    corrupted: bool | None = None,
 ) -> dict[str, Any]:
     """Solve a single-craft target as an exact finite-state Markov Decision Process.
 
@@ -217,6 +235,10 @@ def solve_mdp(
       "start_rarity": "magic",        # or "rare"
       "start_hits": [0, 1],           # indices into targets already on the bought base
       "buy_price": 4000,              # optional: compare craft V* vs buying finished item
+      "recycle_3_to_1": false,        # optional: 3-to-1 Reforging Bench recovery on non-corrupted bricks
+      "bailout_value": 0.0,           # optional: flat off-meta resale bailout when restarting
+      "partial_hit_resale": {},       # optional: {hit_count: resale_ex} or scalar for >=1 hit
+      "corrupted": false,             # optional: corrupted bricks cannot use 3-to-1 Reforging Bench
       "targets": [
         {"label": "T1-2 Flat Phys", "side": "prefix", "families": ["phys_att"], "max_tier": 2},
         {"label": "T1-2 Ele Flat",  "side": "prefix", "families": ["ltng_att","cold_att","fire_att"], "max_tier": 2},
@@ -234,6 +256,25 @@ def solve_mdp(
     ilvl = int(spec.get("ilvl", 82))
     base_cost = float(spec.get("base_cost", 0.0))
     lich_weight = float(spec.get("lich_weight", DEFAULT_LICH_WEIGHT))
+    use_recycle = bool(spec.get("recycle_3_to_1", False)) if recycle_3_to_1 is None else bool(recycle_3_to_1)
+    is_corrupted = bool(spec.get("corrupted", False)) if corrupted is None else bool(corrupted)
+    base_bailout = float(spec.get("bailout_value", 0.0)) if bailout_value is None else float(bailout_value)
+    phr_spec = spec.get("partial_hit_resale") if partial_hit_resale is None else partial_hit_resale
+    if base_bailout < 0.0:
+        raise ValueError(f"bailout_value must be non-negative, got {base_bailout!r}")
+
+    def _state_partial_hit_resale(mask: int) -> float:
+        if phr_spec is None:
+            return 0.0
+        hits = bin(mask).count("1")
+        if isinstance(phr_spec, dict):
+            val = phr_spec.get(hits, phr_spec.get(str(hits), 0.0))
+            v = float(val)
+        else:
+            v = float(phr_spec) if hits > 0 else 0.0
+        if v < 0.0:
+            raise ValueError(f"partial_hit_resale must be non-negative, got {v!r}")
+        return v
 
     targets = [
         TargetMod(
@@ -316,9 +357,30 @@ def solve_mdp(
         cur_p, cur_s = hp + jp, hs + js
         actions: list[tuple[str, float, list[tuple[MdpState, float]]]] = []
 
-        # Always allow Restart (toss / buy fresh starting base) except at start_state itself
+        # Always allow Restart (toss / 3-to-1 reforge / partial-hit bailout) except at start_state itself
         if st != start_state and base_cost > 0:
-            actions.append(("Restart (buy new base)", base_cost, [(start_state, 1.0)]))
+            st_phr = _state_partial_hit_resale(hit_mask)
+            resale = max(base_bailout, st_phr)
+            recovery = effective_bailout_value(
+                base_cost,
+                bailout_value=base_bailout,
+                recycle_3_to_1=use_recycle,
+                corrupted=is_corrupted,
+                partial_hit_resale=st_phr,
+            )
+            if resale == 0.0:
+                restart_cost = effective_restart_cost_with_3_to_1(
+                    base_cost, recycle_3_to_1=use_recycle, corrupted=is_corrupted
+                )
+            else:
+                restart_cost = base_cost - recovery
+            if recovery <= 0.0:
+                restart_lbl = "Restart (buy new base)"
+            elif resale > 0.0 and resale >= recovery - 1e-12:
+                restart_lbl = "Restart (sell partial-hit bailout)"
+            else:
+                restart_lbl = "Restart (3-to-1 reforge base)"
+            actions.append((restart_lbl, restart_cost, [(start_state, 1.0)]))
 
         rep = _make_representative_item(base, ilvl, pool, targets, st)
 
@@ -506,7 +568,16 @@ def solve_mdp(
 
         transitions[st] = actions
 
-    V, policy = _value_iteration(states, transitions, goal_mask)
+    V, policy, converged = _value_iteration_checked(states, transitions, goal_mask)
+    if (not converged or min(V.values(), default=0.0) < -1e6) and any(
+        cost < 0.0 for acts in transitions.values() for _name, cost, _t in acts
+    ):
+        for st, acts in transitions.items():
+            transitions[st] = [
+                (name, max(0.0, cost) if name.startswith("Restart") else cost, trans)
+                for name, cost, trans in acts
+            ]
+        V, policy, _ = _value_iteration_checked(states, transitions, goal_mask)
 
     # Total expected cost includes the initial base_cost
     v_start = base_cost + V[start_state]
@@ -540,11 +611,25 @@ def solve_mdp(
             "expected_remaining_ex": V[st],
         })
 
+    base_recovery = effective_bailout_value(
+        base_cost, bailout_value=base_bailout, recycle_3_to_1=use_recycle, corrupted=is_corrupted
+    )
+    eff_restart_cost = (
+        effective_restart_cost_with_3_to_1(base_cost, recycle_3_to_1=use_recycle, corrupted=is_corrupted)
+        if base_bailout == 0.0
+        else max(0.0, base_cost - base_recovery)
+    )
+
     return {
         "name": spec.get("name", "Single Craft MDP"),
         "base": base,
         "ilvl": ilvl,
         "base_cost_ex": base_cost,
+        "effective_restart_cost_ex": eff_restart_cost,
+        "effective_bailout_ex": base_recovery,
+        "recycle_3_to_1": use_recycle,
+        "bailout_value_ex": base_bailout,
+        "corrupted": is_corrupted,
         "expected_cost_ex": v_start,
         "buy_price_ex": spec.get("buy_price"),
         "mc_mean_ex": sum(rollout_costs) / len(rollout_costs) if rollout_costs else v_start,
