@@ -35,6 +35,10 @@ Issues = "https://github.com/turlockmike/poe2-craftsim/issues"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
 [tool.ruff]
 line-length = 140
 target-version = "py311"
