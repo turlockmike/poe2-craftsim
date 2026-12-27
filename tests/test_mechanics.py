@@ -3,6 +3,7 @@ import os
 import random
 import unittest
 
+import _bootstrap  # noqa: F401
 from poe2_craftsim.exact import (
     exact_add_distribution,
 )

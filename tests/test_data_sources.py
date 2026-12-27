@@ -2,6 +2,7 @@
 import random
 import unittest
 
+import _bootstrap  # noqa: F401
 from poe2_craftsim.coe2 import Coe2Database, parse_coe2_json
 from poe2_craftsim.model import (
     Item,

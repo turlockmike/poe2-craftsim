@@ -1,6 +1,7 @@
 """Reading copied item text and classifying slots."""
 import unittest
 
+import _bootstrap  # noqa: F401
 from poe2_craftsim.model import (
     parse_item_text,
 )

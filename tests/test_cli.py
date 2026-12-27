@@ -5,6 +5,7 @@ import os
 import unittest
 from contextlib import redirect_stdout
 
+import _bootstrap  # noqa: F401
 from poe2_craftsim.cli import main as cli_main
 from poe2_craftsim.exact import (
     solve_mdp,

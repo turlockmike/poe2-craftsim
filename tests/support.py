@@ -2,6 +2,7 @@
 import os
 import unittest
 
+import _bootstrap  # noqa: F401
 from poe2_craftsim.model import (
     Pool,
     Valuer,

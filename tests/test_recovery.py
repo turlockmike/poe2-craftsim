@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 
+import _bootstrap  # noqa: F401
 import poe2_craftsim
 from poe2_craftsim import (
     effective_bailout_value,

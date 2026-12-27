@@ -2,6 +2,7 @@
 import random
 import unittest
 
+import _bootstrap  # noqa: F401
 from poe2_craftsim.exact import (
     compare_next_actions,
 )
