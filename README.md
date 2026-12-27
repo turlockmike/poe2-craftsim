@@ -147,6 +147,7 @@ recipes/      # Profit-craft funnel recipes (Keyson Day 3-5 attack rings, MF Gol
 targets/      # Single-craft MDP target specs
 chains/       # Explicit absorbing Markov chain (Q, R) state-machine recipes
 tests/        # Unit, exact-vs-MC invariant, MDP-vs-rollout, Markov, CoE2, and CLI smoke tests
+tests/golden/ # Crafting cases with exact answers that any engine can replay (see its README)
 ```
 
 ## Running Tests
