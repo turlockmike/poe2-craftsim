@@ -171,6 +171,8 @@ def brute_force(case, pool) -> Fraction | bool:
 
 # --- Case helpers --------------------------------------------------------------
 class Builder:
+    brute_force = staticmethod(brute_force)  # the v2 generator has its own
+
     def __init__(self, pools: dict[str, Any]):
         self.pools = pools
         self.cases: list[dict[str, Any]] = []
@@ -209,7 +211,7 @@ class Builder:
             by_hand = legal
             case["expect"] = {"legal": legal}
         case |= {"rule": rule, "source": source}
-        got = brute_force(case, self.pools[slot])
+        got = self.brute_force(case, self.pools[slot])
         assert got == by_hand, f"{id}: by hand {by_hand}, brute force {got}"
         self.cases.append(case)
 

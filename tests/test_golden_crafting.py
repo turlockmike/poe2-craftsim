@@ -11,6 +11,7 @@ from poe2_craftsim.exact import exact_add_distribution, exact_desecrate_hit_prob
 from poe2_craftsim.model import CATALYST_TAG_MAP, CURRENCY_MIN_ILVL, Item, Mod, Pool
 from poe2_craftsim.ops import Crafter
 from poe2_craftsim.poe2db import _normalize_template, poe2db_slot_to_pool_dict
+from poe2_craftsim.well import Well
 
 GOLDEN = Path(__file__).parent / "golden"
 SIDES = {"Sinistral": "prefix", "Dextral": "suffix"}
@@ -59,10 +60,15 @@ def every_outcome(run):
         script[-1] += 1
 
 
-class GoldenCraftingTests(unittest.TestCase):
+class GoldenReplay:
+    """Replays one golden file; the test classes at the end name the file."""
+
+    name: str
+    odds_cases: int  # how many cases the closed-form functions can answer
+
     @classmethod
     def setUpClass(cls):
-        cls.doc = json.loads((GOLDEN / "crafting_golden_v1.json").read_text(encoding="utf-8"))
+        cls.doc = json.loads((GOLDEN / f"{cls.name}.json").read_text(encoding="utf-8"))
         cls.raw = {name: {k: v for k, v in pool.items() if k != "sha256"} for name, pool in cls.doc["pools"].items()}
         cls.pools = {}
         for name, raw in cls.raw.items():
@@ -114,6 +120,12 @@ class GoldenCraftingTests(unittest.TestCase):
             return "op_exalt", step
         if currency.endswith("Chaos Orb"):
             return "op_chaos", step | {"whittle": "Omen of Whittling" in omens}
+        if currency == "Orb of Alchemy":
+            return "op_alchemy", step
+        if currency == "Divine Orb":
+            return "op_divine", step
+        if currency.endswith("Catalyst"):
+            return "op_catalyst", step | {"name": currency}
         if currency == "Orb of Annulment":
             return "op_annul", step | {"desecrated_only": "Omen of Light" in omens}
         step |= {"bone": currency, "pool": next((LORDS[o] for o in omens if o in LORDS), None)}
@@ -130,14 +142,15 @@ class GoldenCraftingTests(unittest.TestCase):
         query, pool = case["query"], self.pools[case["pool"]]
         rows = pool[side + "es"] + [o for lord in pool.desecrated.values() for o in lord[side]]
         group = next(r["group"] for r in rows if r["family"] == family)
-        return group in query["groups"] and ilvl >= query.get("min_ilvl", 0) and query.get("text_contains", "") in text
+        return bool({*group.split("|")} & {*query["groups"]}) and ilvl >= query.get("min_ilvl", 0) and query.get("text_contains", "") in text
 
     # --- tests ---
     def test_file_matches_its_own_generator_and_hashes(self):
         """The embedded pools still give every expected value, by hand and by brute force."""
-        generator = runpy.run_path(str(GOLDEN / "generate_crafting_golden_v1.py"))
+        generator = runpy.run_path(str(GOLDEN / f"generate_{self.name}.py"))
+        pool_hash = generator.get("pool_hash") or generator["v1"].pool_hash
         for name, raw in self.raw.items():
-            self.assertEqual(generator["pool_hash"](raw), self.doc["pools"][name]["sha256"], name)
+            self.assertEqual(pool_hash(raw), self.doc["pools"][name]["sha256"], name)
         self.assertEqual(generator["build"](self.raw), self.doc["cases"])
         self.assertEqual(len({c["id"] for c in self.doc["cases"]}), len(self.doc["cases"]))
         for case in self.doc["cases"]:
@@ -169,11 +182,13 @@ class GoldenCraftingTests(unittest.TestCase):
             else:
                 floor = CURRENCY_MIN_ILVL["ancient_bone"] if step["bone"].startswith("Ancient") else 0
                 self.assertEqual(floor, case["action"]["min_modifier_level"])
+                well = Well(it, step["side"], step["pool"], floor)
+                p = well.hit_prob(hit, step["echoes"])
                 entries = it.desecrated_candidates(step["side"], poolname=step["pool"], min_ilvl=floor)
-                p = exact_desecrate_hit_prob(entries, hit, k=3, echoes=step["echoes"])
+                self.assertAlmostEqual(exact_desecrate_hit_prob(entries, hit, k=3, echoes=step["echoes"]), p, places=12)
             with self.subTest(case["id"]):
                 self.assertAlmostEqual(p, case["expect"]["value"], places=12)
-        self.assertGreaterEqual(seen, 18)
+        self.assertEqual(seen, self.odds_cases)
 
     def test_every_case_through_the_crafting_engine(self):
         """Run the real currency operation once per possible random outcome and add up the odds."""
@@ -197,6 +212,16 @@ class GoldenCraftingTests(unittest.TestCase):
                     hits += p * any(self.is_match(case, m.side, m.family, m.ilvl, m.text) for m in changed)
                 self.assertAlmostEqual(total, 1.0, places=9)
                 self.assertAlmostEqual(hits, case["expect"]["value"], places=9)
+
+
+class GoldenV1Tests(GoldenReplay, unittest.TestCase):
+    name = "crafting_golden_v1"
+    odds_cases = 22
+
+
+class GoldenV2Tests(GoldenReplay, unittest.TestCase):
+    name = "crafting_golden_v2"
+    odds_cases = 6
 
 
 if __name__ == "__main__":
