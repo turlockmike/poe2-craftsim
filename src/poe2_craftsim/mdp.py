@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import random
 from collections import deque
+from dataclasses import dataclass
 from operator import itemgetter, mul
 from typing import Any
 
@@ -234,6 +235,387 @@ def _make_representative_item(
     return it
 
 
+@dataclass(frozen=True)
+class _Recovery:
+    """What giving up on an item costs: buy a new base, less whatever the old item is still worth."""
+    base_cost: float
+    recycle: bool
+    corrupted: bool
+    bailout: float
+    partial_hit_resale: dict[int, float] | dict[str, float] | float | None
+
+    @classmethod
+    def from_spec(
+        cls,
+        spec: dict[str, Any],
+        recycle_3_to_1: bool | None,
+        bailout_value: float | None,
+        partial_hit_resale: dict[int, float] | dict[str, float] | float | None,
+        corrupted: bool | None,
+    ) -> _Recovery:
+        """Read the recovery rules from the target spec; arguments that are given win over it."""
+        bailout = float(spec.get("bailout_value", 0.0)) if bailout_value is None else float(bailout_value)
+        if bailout < 0.0:
+            raise ValueError(f"bailout_value must be non-negative, got {bailout!r}")
+        return cls(
+            base_cost=float(spec.get("base_cost", 0.0)),
+            recycle=bool(spec.get("recycle_3_to_1", False)) if recycle_3_to_1 is None else bool(recycle_3_to_1),
+            corrupted=bool(spec.get("corrupted", False)) if corrupted is None else bool(corrupted),
+            bailout=bailout,
+            partial_hit_resale=spec.get("partial_hit_resale") if partial_hit_resale is None else partial_hit_resale,
+        )
+
+    def resale_for(self, hit_mask: int) -> float:
+        """Trade value of an item that has only some of its targets."""
+        table = self.partial_hit_resale
+        if table is None:
+            return 0.0
+        hits = hit_mask.bit_count()
+        if isinstance(table, dict):
+            value = float(table.get(hits, table.get(str(hits), 0.0)))
+        else:
+            value = float(table) if hits > 0 else 0.0
+        if value < 0.0:
+            raise ValueError(f"partial_hit_resale must be non-negative, got {value!r}")
+        return value
+
+    def value(self, partial_hit_resale: float = 0.0) -> float:
+        """The best of selling the item and putting it on the Reforging Bench."""
+        return effective_bailout_value(
+            self.base_cost,
+            bailout_value=self.bailout,
+            recycle_3_to_1=self.recycle,
+            corrupted=self.corrupted,
+            partial_hit_resale=partial_hit_resale,
+        )
+
+    def _reforge_cost(self) -> float:
+        return effective_restart_cost_with_3_to_1(self.base_cost, recycle_3_to_1=self.recycle, corrupted=self.corrupted)
+
+    def restart_action(self, hit_mask: int, start: MdpState) -> Action:
+        resale_here = self.resale_for(hit_mask)
+        resale = max(self.bailout, resale_here)
+        recovered = self.value(resale_here)
+        cost = self._reforge_cost() if resale == 0.0 else self.base_cost - recovered
+        if recovered <= 0.0:
+            label = "Restart (buy new base)"
+        elif resale > 0.0 and resale >= recovered - 1e-12:
+            label = "Restart (sell partial-hit bailout)"
+        else:
+            label = "Restart (3-to-1 reforge base)"
+        return label, cost, [(start, 1.0)]
+
+    def typical_restart_cost(self) -> float:
+        """Restart cost of an item without any target on it."""
+        return self._reforge_cost() if self.bailout == 0.0 else max(0.0, self.base_cost - self.value())
+
+
+class _CraftProblem:
+    """One target spec as a decision problem: its states, and the actions open in each state."""
+
+    def __init__(self, spec: dict[str, Any], pool: Pool, prices: dict[str, float], recovery: _Recovery):
+        self.pool = pool
+        self.prices = prices
+        self.recovery = recovery
+        self.base = spec.get("base", "Gold Ring")
+        self.ilvl = int(spec.get("ilvl", 82))
+        self.lich_weight = float(spec.get("lich_weight", DEFAULT_LICH_WEIGHT))
+        self.targets = [
+            TargetMod(
+                label=t["label"],
+                side=t["side"],
+                families=tuple(t["families"]),
+                max_tier=int(t.get("max_tier", 2)),
+                allow_desecrated=bool(t.get("allow_desecrated", True)),
+                allow_essence=bool(t.get("allow_essence", True)),
+            )
+            for t in spec["targets"]
+        ]
+        self.goal_mask = (1 << len(self.targets)) - 1
+        base_info = pool.bases.get(self.base, {})
+        self.max_p = int(base_info.get("max_prefix", 3))
+        self.max_s = int(base_info.get("max_suffix", 3))
+        self.start: MdpState = (
+            1 if spec.get("start_rarity", "magic") == "magic" else 2,
+            sum(1 << i for i in {int(idx) for idx in spec.get("start_hits", [])}),
+            int(spec.get("start_junk_p", 0)),
+            int(spec.get("start_junk_s", 0)),
+            int(spec.get("start_desec", 0)),
+        )
+
+        slot_allow_cat, self.bone, _ancient_bone, _allow_lord_omens = _slot_craft_rules(self.base)
+        self.allow_catalysts = bool(spec.get("allow_catalysts", True)) and slot_allow_cat
+        self.allow_desecrate = bool(spec.get("allow_desecrate", True))
+        self.allow_annul = bool(spec.get("allow_annul", True))
+        self.allow_light = bool(spec.get("allow_omen_of_light", True))
+        self.allow_essences = list(spec.get("allow_essences", []))
+
+        # Which mod is desecrated never changes what an Exalt can add, so states that differ only
+        # in `desec_state` share one distribution.
+        self._dist_memo: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+        self._match_memo: dict[tuple[str, str, int], int] = {}
+
+    # --- Reading a state ---
+    def price(self, name: str, default: float) -> float:
+        return float(self.prices.get(name, default))
+
+    def hit_counts(self, hit_mask: int) -> tuple[int, int]:
+        """How many prefix and suffix targets the item already has."""
+        sides = [t.side for i, t in enumerate(self.targets) if hit_mask & (1 << i)]
+        return sides.count("prefix"), sides.count("suffix")
+
+    def missing(self, hit_mask: int, side: str | None = None) -> list[tuple[int, TargetMod]]:
+        """`(index, target)` for every target the item still needs, optionally on one side."""
+        return [(i, t) for i, t in enumerate(self.targets) if not hit_mask & (1 << i) and side in (None, t.side)]
+
+    def open_slots(self, state: MdpState) -> tuple[int, int]:
+        """Free prefix and suffix slots on a Rare item in `state`."""
+        hp, hs = self.hit_counts(state[1])
+        return self.max_p - hp - state[2], self.max_s - hs - state[3]
+
+    def describe(self, state: MdpState) -> str:
+        rarity, hit_mask, jp, js, ds = state
+        hits = [t.label for i, t in enumerate(self.targets) if hit_mask & (1 << i)]
+        return " | ".join((
+            "Magic" if rarity == 1 else "Rare",
+            " + ".join(hits) if hits else "0 hits",
+            (f"junk {jp}P/{js}S" if (jp or js) else "clean") + ("", " [desec:junk]", " [desec:hit]")[ds],
+        ))
+
+    # --- States ---
+    def states(self) -> list[MdpState]:
+        states: list[MdpState] = []
+        for mask in range(self.goal_mask + 1):
+            hp, hs = self.hit_counts(mask)
+            if hp > self.max_p or hs > self.max_s:
+                continue
+            # Magic states
+            if hp <= 1 and hs <= 1:
+                states += [(1, mask, jp, js, 0) for jp in range(2 - hp) for js in range(2 - hs)]
+            # Rare states
+            for jp in range(self.max_p - hp + 1):
+                for js in range(self.max_s - hs + 1):
+                    for ds in (0, 1, 2):
+                        if ds == 1 and (jp + js) == 0:
+                            continue
+                        if ds == 2 and mask == 0:
+                            continue
+                        states.append((2, mask, jp, js, ds))
+        if self.start not in states:
+            states.append(self.start)
+        return states
+
+    # --- Actions ---
+    def actions(self, state: MdpState) -> list[Action]:
+        """Every action worth considering in `state`."""
+        if state[1] == self.goal_mask:
+            return []
+        actions: list[Action] = []
+        # Restarting (toss / 3-to-1 reforge / partial-hit bailout) is always possible, except from the start itself.
+        if state != self.start and self.recovery.base_cost > 0:
+            actions.append(self.recovery.restart_action(state[1], self.start))
+        rep = _make_representative_item(self.base, self.ilvl, self.pool, self.targets, state)
+        steps = (
+            (self._augment_actions, self._regal_actions, self._essence_actions)
+            if state[0] == 1
+            else (self._exalt_actions, self._desecrate_actions, self._light_actions, self._annul_actions)
+        )
+        for step in steps:
+            actions += step(rep, state)
+        return actions
+
+    def _add_action(self, name: str, cost: float, dist: list[dict[str, Any]], state: MdpState, new_rarity: int) -> list[Action]:
+        """The action that adds one mod drawn from `dist`; nothing when no mod can be added."""
+        if not dist:
+            return []
+        return [(name, cost, _dist_to_transitions(dist, state, self.targets, new_rarity, self._match_memo))]
+
+    def _augment_actions(self, rep: Item, state: MdpState) -> list[Action]:
+        if sum(self.hit_counts(state[1])) + state[2] + state[3] >= 2:
+            return []
+        orbs = [("normal", "Orb of Augmentation"), ("greater_magic", "Greater Orb of Augmentation")]
+        if "Perfect Orb of Augmentation" in self.prices:
+            orbs.append(("perfect_magic", "Perfect Orb of Augmentation"))
+        actions: list[Action] = []
+        for grade, name in orbs:
+            actions += self._add_action(name, self.price(name, 1.0), exact_add_distribution(rep, grade=grade), state, 1)
+        return actions
+
+    def _regal_actions(self, rep: Item, state: MdpState) -> list[Action]:
+        rare = rep.clone()
+        rare.rarity = "rare"
+        actions: list[Action] = []
+        for grade, name in (("normal", "Regal Orb"), ("perfect", "Perfect Regal Orb")):
+            actions += self._add_action(name, self.price(name, 1.2), exact_add_distribution(rare, grade=grade), state, 2)
+        return actions
+
+    def _essence_actions(self, rep: Item, state: MdpState) -> list[Action]:
+        """Essences that turn a Magic item Rare and are certain to add a missing target."""
+        _, hit_mask, jp, js, _ = state
+        actions: list[Action] = []
+        for name in self.allow_essences:
+            essence = self.pool.essences.get(name)
+            if not essence or essence.get("replaces", False) or essence["family"] in rep.excluded_families():
+                continue
+            for i, target in self.missing(hit_mask, essence["side"]):
+                if target.allow_essence and essence["family"] in target.families:
+                    actions.append((name, self.price(name, 50.0), [((2, hit_mask | (1 << i), jp, js, 0), 1.0)]))
+                    break
+        return actions
+
+    def _exalt_dist(self, rep: Item, state: MdpState, side: str | None, grade: str, tag: str | None = None) -> list[dict[str, Any]]:
+        key = (*state[:4], side, grade, tag)
+        if key not in self._dist_memo:
+            quality = float(rep.max_quality) if tag else 0.0
+            self._dist_memo[key] = exact_add_distribution(rep, side=side, grade=grade, bias_tag=tag, quality=quality)
+        return self._dist_memo[key]
+
+    def _exalt_actions(self, rep: Item, state: MdpState) -> list[Action]:
+        """Exalts (Normal / Greater / Perfect) x optional side omen x optional Catalysing Exaltation."""
+        open_p, open_s = self.open_slots(state)
+        if open_p <= 0 and open_s <= 0:
+            return []
+        missing = self.missing(state[1])
+        # (side, extra cost, label): a side omen only matters while both sides are open.
+        sides: list[tuple[str | None, float, str]] = [(None, 0.0, "")]
+        if open_p > 0 and open_s > 0:
+            for side, word in (("prefix", "Sinistral"), ("suffix", "Dextral")):
+                if any(t.side == side for _, t in missing):
+                    sides.append((side, self.price(f"Omen of {word} Exaltation", 5.0), f" + {word}"))
+
+        useful_tags: set[str] = set()
+        if self.allow_catalysts:
+            useful_tags.update(*(self.pool.family_tags(fam) for _, t in missing for fam in t.families))
+        catalysts = [(name, tag) for name, tag in CATALYST_TAG_MAP.items() if tag in useful_tags]
+        omen_cost = self.price("Omen of Catalysing Exaltation", 16.0)
+
+        actions: list[Action] = []
+        for grade, orb in (("normal", "Exalted Orb"), ("greater", "Greater Exalted Orb"), ("perfect", "Perfect Exalted Orb")):
+            for side, side_cost, label in sides:
+                cost = self.price(orb, 1.0) + side_cost
+                actions += self._add_action(f"{orb}{label}", cost, self._exalt_dist(rep, state, side, grade), state, 2)
+                for catalyst, tag in catalysts:
+                    actions += self._add_action(
+                        f"{catalyst} + Catalysing + {orb}{label}",
+                        cost + omen_cost + _catalyst_fill_cost(rep, catalyst, self.prices),
+                        self._exalt_dist(rep, state, side, grade, tag),
+                        state,
+                        2,
+                    )
+        return actions
+
+    def _desecrate_actions(self, rep: Item, state: MdpState) -> list[Action]:
+        """A bone on each open side that still needs a target, with and without Abyssal Echoes."""
+        if not self.allow_desecrate or state[4] != 0:
+            return []
+        open_p, open_s = self.open_slots(state)
+        actions: list[Action] = []
+        for side, word, open_here in (("prefix", "Sinistral", open_p), ("suffix", "Dextral", open_s)):
+            wanted = [(i, t) for i, t in self.missing(state[1], side) if t.allow_desecrated]
+            if open_here <= 0 or not wanted:
+                continue
+            cost, label = self.price(self.bone, 195.0), ""
+            if open_p > 0 and open_s > 0:
+                cost += self.price(f"Omen of {word} Necromancy", 1.5)
+                label = f" + {word} Necro"
+            actions += self._reveal_actions(rep, state, side, wanted, cost, f"{self.bone.split()[-1]} ({side}){label}")
+        return actions
+
+    def _reveal_actions(
+        self, rep: Item, state: MdpState, side: str, wanted: list[tuple[int, TargetMod]], cost: float, label: str
+    ) -> list[Action]:
+        """The Well of Souls outcomes of one bone: take a wanted mod if one is offered, else a junk mod."""
+        _, hit_mask, jp, js, _ = state
+        entries = rep.desecrated_candidates(side=side, poolname=None, include_normal=True, lich_weight=self.lich_weight)
+
+        def any_wanted(e: dict[str, Any]) -> bool:
+            return any(t.matches(e["family"], e["tier"]) for _, t in wanted)
+
+        # The chance of a hit is split among the wanted targets by how likely each one is alone.
+        shares = [
+            (i, max(1e-9, exact_desecrate_hit_prob(entries, lambda e, t=t: t.matches(e["family"], e["tier"]))))
+            for i, t in wanted
+        ]
+        total = sum(w for _, w in shares)
+        miss = (2, hit_mask, jp + (side == "prefix"), js + (side == "suffix"), 1)
+        actions: list[Action] = []
+        for echoes in (0, 1):
+            p_hit = exact_desecrate_hit_prob(entries, any_wanted, echoes=echoes)
+            if p_hit <= 0:
+                continue
+            outcomes: Transitions = [((2, hit_mask | (1 << i), jp, js, 2), p_hit * (w / total)) for i, w in shares]
+            if p_hit < 1.0:
+                outcomes.append((miss, 1.0 - p_hit))
+            echo_cost = self.price("Omen of Abyssal Echoes", 110.0) if echoes else 0.0
+            actions.append((label + (" + Echoes" if echoes else ""), cost + echo_cost, outcomes))
+        return actions
+
+    def _light_actions(self, rep: Item, state: MdpState) -> list[Action]:
+        """Omen of Light + Annulment: certain to remove a junk Desecrated mod."""
+        _, hit_mask, jp, js, ds = state
+        if not self.allow_light or ds != 1 or jp + js <= 0:
+            return []
+        cost = self.price("Omen of Light", 1000.0) + self.price("Orb of Annulment", 165.0)
+        # The state does not say which side the mod is on: assume the side that blocks a target.
+        on_prefix = jp > 0 and (js == 0 or bool(self.missing(hit_mask, "prefix")))
+        after = (2, hit_mask, jp - on_prefix, js - (not on_prefix), 0)
+        return [("Omen of Light + Annul", cost, [(after, 1.0)])] if on_prefix or js > 0 else []
+
+    def _annul_actions(self, rep: Item, state: MdpState) -> list[Action]:
+        """A plain Annulment removes any one mod; only worth it while there is junk to remove."""
+        _, hit_mask, jp, js, ds = state
+        if not self.allow_annul or jp + js <= 0:
+            return []
+        total = sum(self.hit_counts(hit_mask)) + jp + js
+        outcomes: Transitions = []
+        only_junk_ds = 0 if ds == 1 and jp + js == 1 else ds
+        if jp > 0:
+            outcomes.append(((2, hit_mask, jp - 1, js, only_junk_ds), jp / total))
+        if js > 0:
+            outcomes.append(((2, hit_mask, jp, js - 1, only_junk_ds), js / total))
+        for i in range(len(self.targets)):
+            if hit_mask & (1 << i):
+                outcomes.append(((2, hit_mask & ~(1 << i), jp, js, 0 if ds == 2 else ds), 1.0 / total))
+        return [("Orb of Annulment", self.price("Orb of Annulment", 165.0), outcomes)]
+
+
+def _best_policy(
+    states: list[MdpState],
+    transitions: dict[MdpState, list[Action]],
+    goal_mask: int,
+) -> tuple[dict[MdpState, float], dict[MdpState, Action]]:
+    """Solve the problem; if restarting pays more than it costs, solve it again with free restarts.
+
+    A bailout above the base price would otherwise be an endless source of money.
+    """
+    V, policy, converged = _value_iteration_checked(states, transitions, goal_mask)
+    has_profit = any(cost < 0.0 for acts in transitions.values() for _name, cost, _t in acts)
+    if has_profit and (not converged or min(V.values(), default=0.0) < -1e6):
+        capped = {
+            st: [(name, max(0.0, cost) if name.startswith("Restart") else cost, trans) for name, cost, trans in acts]
+            for st, acts in transitions.items()
+        }
+        V, policy, _ = _value_iteration_checked(states, capped, goal_mask)
+    return V, policy
+
+
+def _policy_rows(problem: _CraftProblem, V: dict[MdpState, float], policy: dict[MdpState, Action]) -> list[dict[str, Any]]:
+    """The best action in every state the policy can visit, nearest to the start first."""
+    rows = []
+    for state in _reachable_states(problem.start, policy):
+        if state[1] == problem.goal_mask or state not in policy:
+            continue
+        name, cost, outcomes = policy[state]
+        rows.append({
+            "state": problem.describe(state),
+            "action": name,
+            "step_cost_ex": cost,
+            "p_progress": sum(p for nxt, p in outcomes if nxt[1].bit_count() > state[1].bit_count()),
+            "expected_remaining_ex": V[state],
+        })
+    return rows
+
+
 def solve_mdp(
     spec: dict[str, Any],
     pool: Pool,
@@ -273,402 +655,34 @@ def solve_mdp(
       "allow_omen_of_light": true
     }
     """
-    base = spec.get("base", "Gold Ring")
-    ilvl = int(spec.get("ilvl", 82))
-    base_cost = float(spec.get("base_cost", 0.0))
-    lich_weight = float(spec.get("lich_weight", DEFAULT_LICH_WEIGHT))
-    use_recycle = bool(spec.get("recycle_3_to_1", False)) if recycle_3_to_1 is None else bool(recycle_3_to_1)
-    is_corrupted = bool(spec.get("corrupted", False)) if corrupted is None else bool(corrupted)
-    base_bailout = float(spec.get("bailout_value", 0.0)) if bailout_value is None else float(bailout_value)
-    phr_spec = spec.get("partial_hit_resale") if partial_hit_resale is None else partial_hit_resale
-    if base_bailout < 0.0:
-        raise ValueError(f"bailout_value must be non-negative, got {base_bailout!r}")
+    recovery = _Recovery.from_spec(spec, recycle_3_to_1, bailout_value, partial_hit_resale, corrupted)
+    problem = _CraftProblem(spec, pool, prices, recovery)
+    states = problem.states()
+    transitions = {state: problem.actions(state) for state in states}
+    V, policy = _best_policy(states, transitions, problem.goal_mask)
 
-    def _state_partial_hit_resale(mask: int) -> float:
-        if phr_spec is None:
-            return 0.0
-        hits = bin(mask).count("1")
-        if isinstance(phr_spec, dict):
-            val = phr_spec.get(hits, phr_spec.get(str(hits), 0.0))
-            v = float(val)
-        else:
-            v = float(phr_spec) if hits > 0 else 0.0
-        if v < 0.0:
-            raise ValueError(f"partial_hit_resale must be non-negative, got {v!r}")
-        return v
-
-    targets = [
-        TargetMod(
-            label=t["label"],
-            side=t["side"],
-            families=tuple(t["families"]),
-            max_tier=int(t.get("max_tier", 2)),
-            allow_desecrated=bool(t.get("allow_desecrated", True)),
-            allow_essence=bool(t.get("allow_essence", True)),
-        )
-        for t in spec["targets"]
-    ]
-    n_t = len(targets)
-    goal_mask = (1 << n_t) - 1
-    base_info = pool.bases.get(base, {})
-    max_p = int(base_info.get("max_prefix", 3))
-    max_s = int(base_info.get("max_suffix", 3))
-
-    start_rarity = 1 if spec.get("start_rarity", "magic") == "magic" else 2
-    start_mask = 0
-    for idx in spec.get("start_hits", []):
-        start_mask |= (1 << int(idx))
-    start_state: MdpState = (
-        start_rarity,
-        start_mask,
-        int(spec.get("start_junk_p", 0)),
-        int(spec.get("start_junk_s", 0)),
-        int(spec.get("start_desec", 0)),
-    )
-
-    slot_allow_cat, preserved_bone, _ancient_bone, _allow_lord_omens = _slot_craft_rules(base)
-    bone_short = preserved_bone.split()[-1]
-    allow_catalysts = bool(spec.get("allow_catalysts", True)) and slot_allow_cat
-    allow_desecrate = bool(spec.get("allow_desecrate", True))
-    allow_annul = bool(spec.get("allow_annul", True))
-    allow_light = bool(spec.get("allow_omen_of_light", True))
-    allow_essences = list(spec.get("allow_essences", []))
-
-    def _hit_counts(mask: int) -> tuple[int, int]:
-        hp = sum(1 for i, t in enumerate(targets) if (mask & (1 << i)) and t.side == "prefix")
-        hs = sum(1 for i, t in enumerate(targets) if (mask & (1 << i)) and t.side == "suffix")
-        return hp, hs
-
-    def _enumerate_states() -> list[MdpState]:
-        states: list[MdpState] = []
-        for mask in range(1 << n_t):
-            hp, hs = _hit_counts(mask)
-            if hp > max_p or hs > max_s:
-                continue
-            # Magic states
-            if hp <= 1 and hs <= 1:
-                for jp in range(0, 2 - hp):
-                    for js in range(0, 2 - hs):
-                        states.append((1, mask, jp, js, 0))
-            # Rare states
-            for jp in range(0, max_p - hp + 1):
-                for js in range(0, max_s - hs + 1):
-                    for ds in (0, 1, 2):
-                        if ds == 1 and (jp + js) == 0:
-                            continue
-                        if ds == 2 and mask == 0:
-                            continue
-                        states.append((2, mask, jp, js, ds))
-        return states
-
-    states = _enumerate_states()
-    if start_state not in states:
-        states.append(start_state)
-
-    # Precompute transitions for every non-goal state
-    transitions: dict[MdpState, list[tuple[str, float, list[tuple[MdpState, float]]]]] = {}
-
-    # Which mod is desecrated never changes what an Exalt can add, so states that differ only
-    # in `desec_state` share one distribution.
-    dist_memo: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
-    match_memo: dict[tuple[str, str, int], int] = {}
-
-    def _add_dist(rep: Item, state: MdpState, side: str | None, grade: str, tag: str | None = None) -> list[dict[str, Any]]:
-        key = (*state[:4], side, grade, tag)
-        if key not in dist_memo:
-            quality = float(rep.max_quality) if tag else 0.0
-            dist_memo[key] = exact_add_distribution(rep, side=side, grade=grade, bias_tag=tag, quality=quality)
-        return dist_memo[key]
-
-    for st in states:
-        rarity_int, hit_mask, jp, js, ds = st
-        if hit_mask == goal_mask:
-            transitions[st] = []
-            continue
-
-        hp, hs = _hit_counts(hit_mask)
-        cur_p, cur_s = hp + jp, hs + js
-        actions: list[tuple[str, float, list[tuple[MdpState, float]]]] = []
-
-        # Always allow Restart (toss / 3-to-1 reforge / partial-hit bailout) except at start_state itself
-        if st != start_state and base_cost > 0:
-            st_phr = _state_partial_hit_resale(hit_mask)
-            resale = max(base_bailout, st_phr)
-            recovery = effective_bailout_value(
-                base_cost,
-                bailout_value=base_bailout,
-                recycle_3_to_1=use_recycle,
-                corrupted=is_corrupted,
-                partial_hit_resale=st_phr,
-            )
-            if resale == 0.0:
-                restart_cost = effective_restart_cost_with_3_to_1(
-                    base_cost, recycle_3_to_1=use_recycle, corrupted=is_corrupted
-                )
-            else:
-                restart_cost = base_cost - recovery
-            if recovery <= 0.0:
-                restart_lbl = "Restart (buy new base)"
-            elif resale > 0.0 and resale >= recovery - 1e-12:
-                restart_lbl = "Restart (sell partial-hit bailout)"
-            else:
-                restart_lbl = "Restart (3-to-1 reforge base)"
-            actions.append((restart_lbl, restart_cost, [(start_state, 1.0)]))
-
-        rep = _make_representative_item(base, ilvl, pool, targets, st)
-
-        # --- Magic actions ---
-        if rarity_int == 1:
-            # 1. Augment if < 2 mods (Greater Augment = min_ilvl 44, Perfect Augment = min_ilvl 70)
-            if cur_p + cur_s < 2:
-                for grade, name in (("normal", "Orb of Augmentation"), ("greater_magic", "Greater Orb of Augmentation")):
-                    dist = exact_add_distribution(rep, side=None, grade=grade)
-                    if dist:
-                        actions.append((name, float(prices.get(name, 1.0)), _dist_to_transitions(dist, st, targets, 1, match_memo)))
-                if "Perfect Orb of Augmentation" in prices:
-                    dist = exact_add_distribution(rep, side=None, grade="perfect_magic")
-                    if dist:
-                        actions.append(("Perfect Orb of Augmentation", float(prices["Perfect Orb of Augmentation"]), _dist_to_transitions(dist, st, targets, 1, match_memo)))
-            # 2. Regal -> Rare
-            for grade, name in (("normal", "Regal Orb"), ("perfect", "Perfect Regal Orb")):
-                rep_r = rep.clone()
-                rep_r.rarity = "rare"
-                dist = exact_add_distribution(rep_r, side=None, grade=grade)
-                if dist:
-                    actions.append((name, float(prices.get(name, 1.2)), _dist_to_transitions(dist, st, targets, 2, match_memo)))
-            # 3. Greater Essences (Magic -> Rare deterministic target hit)
-            for ename in allow_essences:
-                e = pool.essences.get(ename)
-                if not e or e.get("replaces", False):
-                    continue
-                eside = e["side"]
-                efam = e["family"]
-                if efam in rep.excluded_families():
-                    continue
-                matched_i = None
-                for i, tm in enumerate(targets):
-                    if not (hit_mask & (1 << i)) and tm.allow_essence and tm.side == eside and efam in tm.families:
-                        matched_i = i
-                        break
-                if matched_i is not None:
-                    nxt = (2, hit_mask | (1 << matched_i), jp, js, 0)
-                    actions.append((ename, float(prices.get(ename, 50.0)), [(nxt, 1.0)]))
-
-        # --- Rare actions ---
-        else:
-            open_p = max_p - cur_p
-            open_s = max_s - cur_s
-            need_p = any(not (hit_mask & (1 << i)) and t.side == "prefix" for i, t in enumerate(targets))
-            need_s = any(not (hit_mask & (1 << i)) and t.side == "suffix" for i, t in enumerate(targets))
-
-            # 1. Exalt variants (Normal / Greater / Perfect) x optional side omen x optional Catalysing Exalt
-            if open_p > 0 or open_s > 0:
-                side_choices: list[str | None] = [None]
-                if open_p > 0 and open_s > 0:
-                    if need_p:
-                        side_choices.append("prefix")
-                    if need_s:
-                        side_choices.append("suffix")
-
-                # Determine relevant catalyst tags for remaining targets
-                rel_tags: set[str] = set()
-                if allow_catalysts:
-                    for i, tm in enumerate(targets):
-                        if not (hit_mask & (1 << i)):
-                            for fn in tm.families:
-                                rel_tags.update(pool.family_tags(fn))
-
-                for grade, orb_name in (
-                    ("normal", "Exalted Orb"),
-                    ("greater", "Greater Exalted Orb"),
-                    ("perfect", "Perfect Exalted Orb"),
-                ):
-                    orb_cost = float(prices.get(orb_name, 1.0))
-                    for s in side_choices:
-                        if s == "prefix" and open_p <= 0:
-                            continue
-                        if s == "suffix" and open_s <= 0:
-                            continue
-                        omen_cost = 0.0
-                        s_lbl = ""
-                        if s and open_p > 0 and open_s > 0:
-                            oname = "Omen of Sinistral Exaltation" if s == "prefix" else "Omen of Dextral Exaltation"
-                            omen_cost = float(prices.get(oname, 5.0))
-                            s_lbl = f" + {'Sinistral' if s == 'prefix' else 'Dextral'}"
-
-                        dist = _add_dist(rep, st, s, grade)
-                        if dist:
-                            actions.append((f"{orb_name}{s_lbl}", orb_cost + omen_cost, _dist_to_transitions(dist, st, targets, 2, match_memo)))
-
-                        if allow_catalysts and rel_tags:
-                            cat_omen_cost = float(prices.get("Omen of Catalysing Exaltation", 16.0))
-                            for cat_name, tag in CATALYST_TAG_MAP.items():
-                                if tag not in rel_tags:
-                                    continue
-                                cat_cost = _catalyst_fill_cost(rep, cat_name, prices)
-                                dist_c = _add_dist(rep, st, s, grade, tag)
-                                if dist_c:
-                                    actions.append((
-                                        f"{cat_name} + Catalysing + {orb_name}{s_lbl}",
-                                        orb_cost + omen_cost + cat_omen_cost + cat_cost,
-                                        _dist_to_transitions(dist_c, st, targets, 2, match_memo),
-                                    ))
-
-            # 2. Desecration (if not yet desecrated and an open needed slot exists)
-            if allow_desecrate and ds == 0:
-                for s, need, open_cnt in (("prefix", need_p, open_p), ("suffix", need_s, open_s)):
-                    if not need or open_cnt <= 0:
-                        continue
-                    omen_cost = 0.0
-                    s_lbl = ""
-                    if open_p > 0 and open_s > 0:
-                        oname = "Omen of Sinistral Necromancy" if s == "prefix" else "Omen of Dextral Necromancy"
-                        omen_cost = float(prices.get(oname, 1.5))
-                        s_lbl = f" + {'Sinistral' if s == 'prefix' else 'Dextral'} Necro"
-
-                    needed_targets = [
-                        (i, tm) for i, tm in enumerate(targets)
-                        if not (hit_mask & (1 << i)) and tm.side == s and tm.allow_desecrated
-                    ]
-                    if not needed_targets:
-                        continue
-
-                    entries = rep.desecrated_candidates(
-                        side=s, poolname=None, include_normal=True, lich_weight=lich_weight
-                    )
-                    # Probability of hitting ANY remaining target on this side
-                    def _hit_any(e: dict[str, Any], needed: list[tuple[int, TargetMod]] = needed_targets) -> bool:
-                        return any(tm.matches(e["family"], e["tier"]) for _, tm in needed)
-
-                    # Weights for splitting p_hit among the needed targets on this side
-                    per_t = []
-                    for i, tm in needed_targets:
-                        pi = exact_desecrate_hit_prob(entries, lambda e, tm=tm: tm.matches(e["family"], e["tier"]), k=3, echoes=0)
-                        per_t.append((i, max(1e-9, pi)))
-                    sum_pi = sum(w for _, w in per_t)
-
-                    for echoes in (0, 1):
-                        p_hit = exact_desecrate_hit_prob(entries, _hit_any, k=3, echoes=echoes)
-                        if p_hit <= 0:
-                            continue
-                        trans: list[tuple[MdpState, float]] = []
-                        for i, w in per_t:
-                            trans.append(((2, hit_mask | (1 << i), jp, js, 2), p_hit * (w / sum_pi)))
-                        if p_hit < 1.0:
-                            nxt_miss = (
-                                2, hit_mask,
-                                jp + (1 if s == "prefix" else 0),
-                                js + (1 if s == "suffix" else 0),
-                                1,
-                            )
-                            trans.append((nxt_miss, 1.0 - p_hit))
-                        echo_cost = float(echoes) * float(prices.get("Omen of Abyssal Echoes", 110.0)) if echoes else 0.0
-                        cost = float(prices.get(preserved_bone, 195.0)) + omen_cost + echo_cost
-                        actions.append((
-                            f"{bone_short} ({s}){s_lbl}" + (" + Echoes" if echoes else ""),
-                            cost,
-                            trans,
-                        ))
-
-            # 3. Omen of Light + Annul (deterministic removal of a junk desecrated mod!)
-            if allow_light and ds == 1 and (jp + js) > 0:
-                cost = float(prices.get("Omen of Light", 1000.0)) + float(prices.get("Orb of Annulment", 165.0))
-                # If we know which side has junk, remove 1 junk from there (prefer side blocking a target)
-                if jp > 0 and (need_p or js == 0):
-                    actions.append(("Omen of Light + Annul", cost, [((2, hit_mask, jp - 1, js, 0), 1.0)]))
-                elif js > 0:
-                    actions.append(("Omen of Light + Annul", cost, [((2, hit_mask, jp, js - 1, 0), 1.0)]))
-
-            # 4. Plain Orb of Annulment (only worth considering if we have >= 1 junk mod and >= 1 hit)
-            if allow_annul and (jp + js) > 0 and (cur_p + cur_s) > 0:
-                total_m = cur_p + cur_s
-                ann_cost = float(prices.get("Orb of Annulment", 165.0))
-                agg_a: dict[MdpState, float] = {}
-                if jp > 0:
-                    nds = 0 if (ds == 1 and js == 0 and jp == 1) else ds
-                    nxt = (2, hit_mask, jp - 1, js, nds)
-                    agg_a[nxt] = agg_a.get(nxt, 0.0) + jp / total_m
-                if js > 0:
-                    nds = 0 if (ds == 1 and jp == 0 and js == 1) else ds
-                    nxt = (2, hit_mask, jp, js - 1, nds)
-                    agg_a[nxt] = agg_a.get(nxt, 0.0) + js / total_m
-                for i in range(n_t):
-                    if hit_mask & (1 << i):
-                        nxt = (2, hit_mask & ~(1 << i), jp, js, 0 if ds == 2 else ds)
-                        agg_a[nxt] = agg_a.get(nxt, 0.0) + 1.0 / total_m
-                actions.append(("Orb of Annulment", ann_cost, list(agg_a.items())))
-
-        transitions[st] = actions
-
-    V, policy, converged = _value_iteration_checked(states, transitions, goal_mask)
-    if (not converged or min(V.values(), default=0.0) < -1e6) and any(
-        cost < 0.0 for acts in transitions.values() for _name, cost, _t in acts
-    ):
-        for st, acts in transitions.items():
-            transitions[st] = [
-                (name, max(0.0, cost) if name.startswith("Restart") else cost, trans)
-                for name, cost, trans in acts
-            ]
-        V, policy, _ = _value_iteration_checked(states, transitions, goal_mask)
-
-    # Total expected cost includes the initial base_cost
-    v_start = base_cost + V[start_state]
-
-    reachable = _reachable_states(start_state, policy)
-
-    rollout_costs: list[float] = []
-    if V[start_state] < INF and mc_rollouts > 0:
-        rollout_costs = _rollout_costs(policy, start_state, goal_mask, base_cost, mc_rollouts, seed)
-
-    def _fmt_state(st: MdpState) -> str:
-        r_i, mask, jp, js, ds = st
-        r_s = "Magic" if r_i == 1 else "Rare"
-        hits = [targets[i].label for i in range(n_t) if mask & (1 << i)]
-        h_s = " + ".join(hits) if hits else "0 hits"
-        j_s = f"junk {jp}P/{js}S" if (jp or js) else "clean"
-        d_s = {0: "", 1: " [desec:junk]", 2: " [desec:hit]"}[ds]
-        return f"{r_s} | {h_s} | {j_s}{d_s}"
-
-    policy_rows = []
-    for st in reachable:
-        if st[1] == goal_mask or st not in policy:
-            continue
-        aname, acost, trans = policy[st]
-        p_progress = sum(p for nxt, p in trans if bin(nxt[1]).count("1") > bin(st[1]).count("1"))
-        policy_rows.append({
-            "state": _fmt_state(st),
-            "action": aname,
-            "step_cost_ex": acost,
-            "p_progress": p_progress,
-            "expected_remaining_ex": V[st],
-        })
-
-    base_recovery = effective_bailout_value(
-        base_cost, bailout_value=base_bailout, recycle_3_to_1=use_recycle, corrupted=is_corrupted
-    )
-    eff_restart_cost = (
-        effective_restart_cost_with_3_to_1(base_cost, recycle_3_to_1=use_recycle, corrupted=is_corrupted)
-        if base_bailout == 0.0
-        else max(0.0, base_cost - base_recovery)
-    )
+    expected_cost = recovery.base_cost + V[problem.start]
+    costs: list[float] = []
+    if V[problem.start] < INF and mc_rollouts > 0:
+        costs = _rollout_costs(policy, problem.start, problem.goal_mask, recovery.base_cost, mc_rollouts, seed)
 
     return {
         "name": spec.get("name", "Single Craft MDP"),
-        "base": base,
-        "ilvl": ilvl,
-        "base_cost_ex": base_cost,
-        "effective_restart_cost_ex": eff_restart_cost,
-        "effective_bailout_ex": base_recovery,
-        "recycle_3_to_1": use_recycle,
-        "bailout_value_ex": base_bailout,
-        "corrupted": is_corrupted,
-        "expected_cost_ex": v_start,
+        "base": problem.base,
+        "ilvl": problem.ilvl,
+        "base_cost_ex": recovery.base_cost,
+        "effective_restart_cost_ex": recovery.typical_restart_cost(),
+        "effective_bailout_ex": recovery.value(),
+        "recycle_3_to_1": recovery.recycle,
+        "bailout_value_ex": recovery.bailout,
+        "corrupted": recovery.corrupted,
+        "expected_cost_ex": expected_cost,
         "buy_price_ex": spec.get("buy_price"),
-        "mc_mean_ex": sum(rollout_costs) / len(rollout_costs) if rollout_costs else v_start,
-        "mc_p10_ex": _percentile(rollout_costs, 10),
-        "mc_p50_ex": _percentile(rollout_costs, 50),
-        "mc_p90_ex": _percentile(rollout_costs, 90),
-        "mc_p95_ex": _percentile(rollout_costs, 95),
-        "policy": policy_rows,
+        "mc_mean_ex": sum(costs) / len(costs) if costs else expected_cost,
+        "mc_p10_ex": _percentile(costs, 10),
+        "mc_p50_ex": _percentile(costs, 50),
+        "mc_p90_ex": _percentile(costs, 90),
+        "mc_p95_ex": _percentile(costs, 95),
+        "policy": _policy_rows(problem, V, policy),
         "div_ex": float(prices.get("Divine Orb", 270.0)),
     }
