@@ -1,7 +1,9 @@
 """Shipped recipes, targets and every CLI subcommand, end to end."""
 import glob
+import importlib
 import io
 import os
+import tomllib
 import unittest
 from contextlib import redirect_stdout
 
@@ -102,6 +104,18 @@ class CliTests(RingPoolTestCase):
             txt = f.read()
         self.assertIn(f'version = "{poe2_craftsim.__version__}"', txt)
         self.assertEqual(poe2_craftsim.__version__, "0.3.0")
+
+    def test_installed_command_points_at_the_cli(self):
+        with open(os.path.join(ROOT, "pyproject.toml"), "rb") as f:
+            target = tomllib.load(f)["project"]["scripts"]["poe2-craftsim"]
+        module, function = target.split(":")
+        self.assertIs(getattr(importlib.import_module(module), function), cli_main)
+
+    def test_every_source_file_is_in_the_readme_layout(self):
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+            layout = f.read().split("## Repo Layout")[1]
+        for path in glob.glob(os.path.join(ROOT, "src", "poe2_craftsim", "[a-z]*.py")):
+            self.assertIn(f"  {os.path.basename(path)} ", layout)
 
 
 if __name__ == "__main__":
