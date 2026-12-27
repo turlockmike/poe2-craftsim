@@ -602,6 +602,19 @@ class Pool:
         for side_key, side_name in (("prefixes", "prefix"), ("suffixes", "suffix")):
             for fam in raw[side_key]:
                 self._by_family[fam["family"]] = (side_name, fam)
+        # Mods in one game mod group exclude each other even when this pool names them separately
+        # (Amulet "+# to Level of all Spell Skills" and "... Minion Skills" are one group).
+        self._group_members: dict[str, set[str]] = {}
+        rows = [fam for key in ("prefixes", "suffixes") for fam in raw[key]]
+        rows += [o for lord in self.desecrated.values() for side in lord.values() for o in side if isinstance(o, dict)]
+        members: dict[str, set[str]] = {}
+        for row in rows:
+            if row.get("group"):
+                members.setdefault(row["group"], set()).add(row["family"])
+        for names in members.values():
+            if len(names) > 1:
+                for name in names:
+                    self._group_members[name] = self._group_members.get(name, set()) | names
 
     def __getitem__(self, key: str) -> Any:
         return self.raw[key]
@@ -613,6 +626,12 @@ class Pool:
         if name in self._by_family:
             return self._by_family[name]
         raise KeyError(f"unknown family {name!r}")
+
+    def excluded_by(self, families: set[str]) -> set[str]:
+        """Return `families` plus every family that shares a mod group with one of them."""
+        if not self._group_members:
+            return families
+        return families.union(*(self._group_members.get(f, ()) for f in families))
 
     def family_tags(self, name: str) -> set[str]:
         if name in self._by_family:
@@ -705,6 +724,10 @@ class Item:
     def families(self) -> set[str]:
         return {m.family for m in self.mods if not m.unrevealed}
 
+    def excluded_families(self) -> set[str]:
+        """Families this item cannot gain: the ones it has and their mod-group siblings."""
+        return self.pool.excluded_by(self.families())
+
     def nmods(self) -> int:
         return len(self.mods)
 
@@ -753,6 +776,7 @@ class Item:
         have = self.families()
         if blocked_families:
             have = have | set(blocked_families)
+        have = self.pool.excluded_by(have)
         have_tags = self.mod_tags() if homogenise else None
         ilvl = self.ilvl
         for fam in self.pool[side + "es"]:
@@ -876,6 +900,7 @@ class Item:
         have = self.families()
         if blocked_families:
             have = have | set(blocked_families)
+        have = self.pool.excluded_by(have)
         entries: list[dict[str, Any]] = []
         if include_normal is None:
             include_normal = poolname is None
@@ -890,6 +915,7 @@ class Item:
         for o in raw_lich:
             if isinstance(o, dict):
                 fam = str(o["family"])
+                group = o.get("group") or fam
                 text = str(o["text"])
                 lo, hi = int(o["lo"]), int(o["hi"])
                 entry_ilvl = int(o.get("ilvl", 65))
@@ -899,6 +925,7 @@ class Item:
                 entry_tags = list(o.get("tags") or self.pool.family_tags(fam))
             else:
                 fam, text, lo, hi = o[0], o[1], o[2], o[3]
+                group = fam
                 entry_ilvl = int(o[4]) if len(o) > 4 else 65
                 raw_w = float(o[5]) if len(o) > 5 else 0.0
                 entry_w = raw_w if raw_w > 1 else float(lich_weight)
@@ -907,6 +934,7 @@ class Item:
                 continue
             entries.append({
                 "family": fam,
+                "group": group,
                 "side": side,
                 "tier": 0,
                 "ilvl": entry_ilvl,
@@ -928,6 +956,7 @@ class Item:
                 tier, ilvl, lo, hi, _ = t
                 entries.append({
                     "family": fam_dict["family"],
+                    "group": fam_dict.get("group") or fam_dict["family"],
                     "side": side,
                     "tier": tier,
                     "ilvl": ilvl,

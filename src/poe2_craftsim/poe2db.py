@@ -372,6 +372,8 @@ def poe2db_slot_to_pool_dict(
                     raw_tags = None
                 out[dst_key].append({
                     "family": cname,
+                    # The game's mod group: buckets split from one group still exclude each other.
+                    "group": raw_fam_name,
                     "text": sample_text,
                     "tags": _normalize_tags(raw_tags, sample_text),
                     "tiers": tiers,
@@ -394,6 +396,7 @@ def poe2db_slot_to_pool_dict(
             out["desecrated"].setdefault(bucket, {"prefix": [], "suffix": []})
             out["desecrated"][bucket][side].append({
                 "family": fam,
+                "group": str(d.get("family", "")),
                 "text": txt,
                 "lo": lo,
                 "hi": hi,

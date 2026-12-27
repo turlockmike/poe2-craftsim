@@ -31,7 +31,7 @@ def _draw_desecrate_offer(
     k: int = 3,
     rng: random.Random | None = None,
 ) -> list[dict[str, Any]]:
-    """Weighted draw of `k` distinct modifier families without replacement."""
+    """Weighted draw of `k` modifiers from distinct mod groups, without replacement."""
     r = rng if rng is not None else random
     pool = list(entries)
     offer: list[dict[str, Any]] = []
@@ -39,8 +39,8 @@ def _draw_desecrate_offer(
         weights = [e["weight"] for e in pool]
         chosen = r.choices(pool, weights)[0]
         offer.append(chosen)
-        fam = chosen["family"]
-        pool = [e for e in pool if e["family"] != fam]
+        group = chosen.get("group") or chosen["family"]
+        pool = [e for e in pool if (e.get("group") or e["family"]) != group]
     return offer
 
 
@@ -395,6 +395,8 @@ class Crafter:
     def op_annul(self, it: Item, st: dict[str, Any]) -> bool:
         """Orb of Annulment with optional `side` (Sinistral/Dextral Annulment),
         `desecrated_only=True` (Omen of Light), and `count=2` (Greater Annulment)."""
+        if it.corrupted:
+            return False
         side = st.get("side")
         desecrated_only = bool(st.get("desecrated_only", False) or st.get("omen") == "Omen of Light")
         count = int(st.get("count", 1))
@@ -430,6 +432,8 @@ class Crafter:
         legacy annul-only behavior.
         """
         if st.get("mode") == "annul":
+            if it.corrupted:
+                return False
             pool = [m for m in it.mods if not m.fractured]
             if not pool:
                 return False
@@ -498,7 +502,7 @@ class Crafter:
         if not replaces:
             if it.rarity == "rare" or it.has_crafted():
                 return False
-            avail_outcomes = [fn for fn in outcomes if fn not in it.families()]
+            avail_outcomes = [fn for fn in outcomes if fn not in it.excluded_families()]
             if not avail_outcomes:
                 return False
             next_rarity = "magic" if it.rarity == "normal" else "rare"
@@ -533,10 +537,10 @@ class Crafter:
             return False
 
         # Pre-check that at least one outcome family is legal before charging currency or mutating the item.
-        have_fams = it.families()
+        have_fams = it.excluded_families()
         if all(fn in have_fams for fn in outcomes):
-            # Only legal if removing one of the matching families frees it
-            matching_rem = [m for m in rem_pool if m.family in outcomes]
+            # Only legal if removing one of the matching families (or a mod-group sibling) frees it
+            matching_rem = [m for m in rem_pool if m.family in self.pool.excluded_by(set(outcomes))]
             if not matching_rem:
                 return False
 
@@ -548,7 +552,7 @@ class Crafter:
 
         gone = self._r().choice(rem_pool)
         it.remove(gone)
-        avail_outcomes = [fn for fn in outcomes if fn not in it.families()]
+        avail_outcomes = [fn for fn in outcomes if fn not in it.excluded_families()]
         if not avail_outcomes or not it.open_side(target_side):
             it.mods.append(gone)
             return False

@@ -217,15 +217,16 @@ def _make_representative_item(
                                    desecrated=(desec_state == 2)))
 
     # Fill representative junk mods so family exclusion count matches reality
+    taken = pool.excluded_by(used.union(*(tm.families for tm in targets)))
     for side_name, count in (("prefix", junk_p), ("suffix", junk_s)):
         added = 0
         for fam in pool[side_name + "es"]:
             if added >= count:
                 break
             fn = fam["family"]
-            if fn in used or any(fn in tm.families for tm in targets):
+            if fn in taken:
                 continue
-            used.add(fn)
+            taken |= pool.excluded_by({fn})
             t = _worst_tier(fam)
             it.mods.append(Mod(fn, side_name, t[0], t[1], t[2], fam["text"], fam.get("tags", []),
                                desecrated=(desec_state == 1 and added == count - 1)))
@@ -442,7 +443,7 @@ def solve_mdp(
                     continue
                 eside = e["side"]
                 efam = e["family"]
-                if efam in rep.families():
+                if efam in rep.excluded_families():
                     continue
                 matched_i = None
                 for i, tm in enumerate(targets):

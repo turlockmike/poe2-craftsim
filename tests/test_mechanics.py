@@ -101,6 +101,15 @@ class MechanicsTests(RingPoolTestCase):
         self.assertFalse(it.has_desecrated())
         self.assertEqual(len(it.mods), 5)
 
+    def test_corrupted_items_cannot_be_annulled(self):
+        crafter = Crafter({}, self.pool, None, {})
+        for op, step in ((crafter.op_annul, {}), (crafter.op_whittle, {"mode": "annul"})):
+            it = Item("Gold Ring", 82, self.pool)
+            it.rarity, it.corrupted = "rare", True
+            it.mods = [Mod("life", "prefix", 1, 54, 120, "+# to maximum Life")]
+            self.assertFalse(op(it, step))
+            self.assertEqual((it.nmods(), it.cost), (1, 0.0))
+
     def test_breach_essence_self_fracture_40_60_quality_and_guards(self):
         """PoE 2 1.0 / 1.0.1: Essence of the Breach adds {Fractured, Crafted} +20% Max Quality (i72),
         blocks application to already-fractured items, cannot be whittled off, and unlocks 40%/60% quality."""

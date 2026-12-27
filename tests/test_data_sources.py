@@ -4,10 +4,14 @@ import unittest
 
 import _bootstrap  # noqa: F401
 from poe2_craftsim.coe2 import Coe2Database, parse_coe2_json
+from poe2_craftsim.exact import exact_desecrate_hit_prob, exact_double_exalt_hit_prob
 from poe2_craftsim.model import (
     Item,
+    Mod,
     Pool,
 )
+from poe2_craftsim.ops import Crafter, _draw_desecrate_offer
+from poe2_craftsim.poe2db import poe2db_slot_to_pool_dict
 from support import RingPoolTestCase
 
 
@@ -88,6 +92,61 @@ class DataSourcesTests(RingPoolTestCase):
         self.assertTrue(len(rows) > 0)
         crafter = Crafter({"start": {"base": "Solar Amulet", "ilvl": 82}}, pool, None, {"Preserved Collarbone": 20.0}, rng=random.Random(1))
         self.assertTrue(crafter.op_desecrate(it, {"side": "suffix", "bone": "Preserved Collarbone"}))
+
+    def test_mods_split_from_one_game_group_still_exclude_each_other(self):
+        """The adapter names each `+# to Level of all ... Skills` mod separately, but the game allows only one.
+
+        Pool: 3 skill mods (weight 100 each, one group) and Strength (weight 100).
+        """
+        tier = {"ilvl": 1, "weight": 100}
+        slot = {
+            "prefix": [],
+            "suffix": [
+                {"family": "IncreaseSocketedGemLevel", "tags": [], "tiers": [
+                    {**tier, "str": f"+1 to Level of all {kind} Skills"} for kind in ("Spell", "Minion", "Melee")
+                ]},
+                {"family": "Strength", "tags": [], "tiers": [{**tier, "str": "+(5\u20148) to Strength"}]},
+            ],
+            "desecrated_suffix": [
+                {"ilvl": 65, "weight": 1, "lord": "of Ulaman", "tags": [], "family": "IncreaseSocketedGemLevel",
+                 "str": "+1 to Level of all Skills"},
+            ],
+            "essence": [
+                {"gen": "suffix", "ilvl": 1, "name": "Greater Essence of Tests", "family": "IncreaseSocketedGemLevel",
+                 "str": "+2 to Level of all Minion Skills"},
+            ],
+        }
+        pool = Pool(poe2db_slot_to_pool_dict(slot, "Amulet"))
+
+        def item(*families, rarity="rare"):
+            it = Item("Solar Amulet", 82, pool)
+            it.rarity = rarity
+            it.mods = [Mod(f, "suffix", 1, 1, 1, f) for f in families]
+            return it
+
+        held = item("gem_level_spell")
+        self.assertEqual([f["family"] for f, _, _ in held.candidates("suffix")], ["strength"])
+        self.assertEqual([e["family"] for e in held.desecrated_candidates("suffix")], ["strength"])
+        blocked = item().candidates("suffix", blocked_families={"gem_level_melee"})
+        self.assertEqual([f["family"] for f, _, _ in blocked], ["strength"])
+
+        # Two draws for Minion: 1/4 at once; after Strength (1/4) it is 1/3; after another skill mod it is gone.
+        p = exact_double_exalt_hit_prob(item(), lambda e: e["family"] == "gem_level_minion", side="suffix")
+        self.assertAlmostEqual(p, 1 / 4 + 1 / 4 * 1 / 3, places=12)
+
+        # Three Well choices, but only two groups: Strength always shows, and one of the four skill mods.
+        entries = item().desecrated_candidates("suffix", include_normal=True, lich_weight=100)
+        self.assertEqual(len(entries), 5)
+        for seed in range(20):
+            offer = _draw_desecrate_offer(entries, 3, random.Random(seed))
+            self.assertEqual(len(offer), 2)
+            self.assertIn("strength", [o["family"] for o in offer])
+        self.assertAlmostEqual(exact_desecrate_hit_prob(entries, lambda e: e["family"] == "gem_level_minion"), 1 / 4, places=12)
+
+        # A Minion essence cannot join a Spell mod, but works on an empty item.
+        crafter = Crafter({}, pool, None, {"Greater Essence of Tests": 1.0}, rng=random.Random(0))
+        self.assertFalse(crafter.op_essence(item("gem_level_spell", rarity="magic"), {"name": "Greater Essence of Tests"}))
+        self.assertTrue(crafter.op_essence(item(rarity="normal"), {"name": "Greater Essence of Tests"}))
 
 
 if __name__ == "__main__":

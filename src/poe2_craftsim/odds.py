@@ -138,7 +138,7 @@ def exact_double_exalt_hit_prob(
     """Exact probability of hitting >= 1 target in 2 sequential draws without replacement
     (`Omen of Greater Exaltation`).
 
-    Accounts for family mutual exclusion after draw 1, prefix/suffix slot saturation
+    Accounts for mod-group mutual exclusion after draw 1, prefix/suffix slot saturation
     (filling the last open prefix forces draw 2 onto suffixes and vice versa), optional
     50/50 `side_split`, Catalyst weighting, and Minimum Modifier Level rules.
     """
@@ -169,11 +169,11 @@ def exact_double_exalt_hit_prob(
         ):
             if w <= 0:
                 continue
-            fn = fam["family"]
+            fn = fam.get("group") or fam["family"]
             fam_total[s][fn] = fam_total[s].get(fn, 0.0) + w
             entry = {
                 "side": s,
-                "family": fn,
+                "family": fam["family"],
                 "tier": t[0],
                 "ilvl": t[1],
                 "lo": t[2],
@@ -243,15 +243,15 @@ def exact_desecrate_hit_prob(
     """Exact probability of seeing >= 1 hit in `k` distinct-family weighted draws
     without replacement, plus `echoes` full Abyssal Echoes rerolls.
 
-    Because PoE 2 draws 3 distinct modifier families sequentially without replacement
-    (removing all tiers of a chosen family after each draw), we aggregate by family
+    Because PoE 2 draws 3 modifiers from distinct mod groups sequentially without replacement
+    (removing the whole group, i.e. every tier, after each draw), we aggregate by group
     and compute P(miss all k draws) = sum over ordered k-tuples of distinct miss
     families — exact, zero Monte Carlo noise!
     """
     fam_total: dict[str, float] = {}
     fam_hit: dict[str, float] = {}
     for e in entries:
-        fam = e["family"]
+        fam = e.get("group") or e["family"]
         w = float(e["weight"])
         if w <= 0:
             continue
