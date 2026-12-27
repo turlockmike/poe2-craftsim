@@ -11,7 +11,7 @@ from collections import Counter
 from typing import Any
 
 from .coe2 import Coe2Database, fetch_coe2_data, load_coe2_file
-from .estimates import divine_price, explain
+from .estimates import FALLBACK_PRICES, divine_price, explain
 from .exact import (
     compare_next_actions,
     compute_block_summary,
@@ -20,7 +20,7 @@ from .exact import (
     solve_mdp,
 )
 from .markov import analyze_funnel_stops, evaluate_markov_recipe
-from .model import Pool, Valuer, load_json, parse_item_text
+from .model import Item, Pool, Valuer, load_json, parse_item_text
 from .ops import Crafter
 from .prices import fetch_ninja_prices
 from .sim import fmt, load_prices, resolve_path, run_sensitivity, simulate
@@ -35,6 +35,13 @@ def _ensure_utf8() -> None:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
+
+
+def _read_item(text: str, pool: Pool, args: argparse.Namespace) -> Item:
+    item = parse_item_text(text, pool, default_base=args.base, default_ilvl=args.ilvl)
+    for line in item.unread:
+        print(f"  WARNING: not a mod of this pool, so it is ignored: {line}")
+    return item
 
 
 def _print_estimates(*results: dict[str, Any]) -> None:
@@ -127,7 +134,7 @@ def cmd_odds(args: argparse.Namespace) -> None:
             raw_text = f.read()
     else:
         raw_text = args.mods or ""
-    it = parse_item_text(raw_text, pool, default_base=args.base, default_ilvl=args.ilvl)
+    it = _read_item(raw_text, pool, args)
     if args.rarity:
         it.rarity = args.rarity
     elif not raw_text.strip() and it.rarity == "normal":
@@ -313,7 +320,7 @@ def cmd_value(args: argparse.Namespace) -> None:
     valuer = Valuer(load_json(resolve_path(args.values, dirs)))
     prices = load_prices(PKG_ROOT, {}, args.prices)
     div = divine_price(prices)
-    it = parse_item_text(args.text, pool, default_base=args.base, default_ilvl=args.ilvl)
+    it = _read_item(args.text, pool, args)
     fl, pa, rule = valuer.value(it)
     print(it)
     print(f"  Matched rule: {rule}")
@@ -478,7 +485,7 @@ def main(argv: list[str] | None = None) -> None:
     a.add_argument("--target", required=True, help="Comma-separated target families (e.g. all_res,ltng_res,cold_res)")
     a.add_argument("--max-tier", type=int, default=2)
     a.add_argument("--side", choices=("prefix", "suffix"))
-    a.add_argument("--block", help="Comma-separated mod families to block (shows weight removed & gain %)")
+    a.add_argument("--block", help="Comma-separated mod families to block (shows weight removed & gain %%)")
     a.add_argument("--side-split", action="store_true", help="Use 50/50 prefix-vs-suffix roll weighting when both sides are open")
     a.add_argument("--pool", default="data/ring_pool.json")
     a.add_argument("--prices", help="Override prices JSON")
@@ -547,7 +554,7 @@ def main(argv: list[str] | None = None) -> None:
 
     a = sub.add_parser("markov", help="Solve an explicit absorbing Markov chain recipe analytically + stop counterfactuals")
     a.add_argument("chain", help="Markov chain JSON file (e.g. chains/attack_ring_markov.json)")
-    a.add_argument("--div-ex", type=float, default=120.0)
+    a.add_argument("--div-ex", type=float, default=FALLBACK_PRICES["Divine Orb"], help="Exalted Orbs per Divine Orb")
     _add_recovery_flags(a)
     a.set_defaults(fn=cmd_markov)
 

@@ -201,6 +201,48 @@ class ItemParsingTests(RingPoolTestCase):
         self.assertIn("Idols", CRAFT_TYPES)
         self.assertIn("Verisium", CRAFT_TYPES)
 
+    def test_bone_mods_are_read_and_marked_desecrated(self):
+        it = parse_item_text("+12 to Strength and Dexterity; 5% increased Skill Speed; 15% increased amount of Life Leeched", self.pool)
+        self.assertEqual([m.family for m in it.mods], ["str_dex", "skill_speed", "life_leech_amt"])
+        self.assertTrue(all(m.desecrated and m.side == "suffix" for m in it.mods))
+        self.assertLessEqual({"str", "dex", "life_leech"}, it.excluded_families())
+        self.assertEqual(it.unread, [])
+
+    def test_two_line_mod_is_one_mod(self):
+        for text in (
+            "20% increased Mana Regeneration Rate\n15% increased Light Radius",
+            "15% increased Light Radius\n20% increased Mana Regeneration Rate",
+            '{ Suffix Modifier "of Light" }\n20(18-22)% increased Mana Regeneration Rate\n15% increased Light Radius',
+        ):
+            it = parse_item_text(text, self.pool)
+            self.assertEqual([(m.family, m.tier) for m in it.mods], [("light_radius", 1)])
+        both = parse_item_text("60% increased Mana Regeneration Rate\n+34% to Fire Resistance", self.pool)
+        self.assertEqual([m.family for m in both.mods], ["mana_regen", "fire_res"])
+
+    def test_two_full_mods_are_not_joined_into_a_hybrid(self):
+        """Helmets have Energy Shield, Mana and a hybrid of the two; only a header proves that two lines are the hybrid."""
+        from poe2_craftsim import Pool, poe2db_slot_to_pool_dict
+
+        pool = Pool(poe2db_slot_to_pool_dict({
+            "prefix": [
+                {"family": "LocalIncreasedEnergyShieldPercent", "tiers": [{"ilvl": 1, "str": "(80\u2014100)% increased Energy Shield", "weight": 1}]},
+                {"family": "IncreasedMana", "tiers": [{"ilvl": 1, "str": "+(90\u2014110) to maximum Mana", "weight": 1}]},
+                {"family": "BaseLocalDefencesAndMana", "tiers": [
+                    {"ilvl": 1, "str": "(21\u201442)% increased Energy Shield+(17\u201439) to maximum Mana", "weight": 1}]},
+            ],
+            "suffix": [],
+        }, "Helmet (INT)"))
+        lines = "90% increased Energy Shield\n+100 to maximum Mana"
+        self.assertEqual({m.family for m in parse_item_text(lines, pool).mods}, {"inc_es", "mana"})
+        hybrid = parse_item_text('{ Prefix Modifier "x" }\n30% increased Energy Shield\n+20 to maximum Mana', pool)
+        self.assertEqual([m.family for m in hybrid.mods], ["baselocaldefencesandmana"])
+
+    def test_essence_mods_bloodmarks_and_unknown_lines(self):
+        it = parse_item_text("+20% to Maximum Quality; Break 12% of Armour on Heavy Stunning an Enemy; +3 to Nonsense", self.pool)
+        self.assertEqual([(m.family, m.crafted) for m in it.mods], [("breach_max_quality", True), ("armour_break_heavy_stun", False)])
+        self.assertIn("bloodmark", it.mods[1].tags)
+        self.assertEqual(it.unread, ["+3 to Nonsense"])
+
 
 if __name__ == "__main__":
     unittest.main()

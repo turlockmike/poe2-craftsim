@@ -635,7 +635,7 @@ class Pool:
         self.desecrated: dict[str, dict[str, list[Any]]] = raw.get("desecrated", {})
         self.bases: dict[str, dict[str, Any]] = raw.get("bases", {})
         self._by_family: dict[str, tuple[str, dict[str, Any]]] = {}
-        self._by_text: dict[str, list[tuple[str, dict[str, Any], bool]]] | None = None
+        self._by_text: dict[str, list[tuple[str, str, dict[str, Any]]]] | None = None
         for side_key, side_name in (("prefixes", "prefix"), ("suffixes", "suffix")):
             for fam in raw[side_key]:
                 self._by_family[fam["family"]] = (side_name, fam)
@@ -694,14 +694,21 @@ class Pool:
             tags.add("defence")
         return tags
 
-    def find_text(self, text: str) -> list[tuple[str, dict[str, Any], bool]]:
-        """`(side, row, desecrated)` for every mod of this pool whose text, without numbers, is `text`."""
+    def find_text(self, text: str) -> list[tuple[str, str, dict[str, Any]]]:
+        """`(kind, side, row)` for every mod of this pool that reads like `text`, whatever its numbers.
+
+        Kind is "ordinary", "desecrated", "bloodmark", or "essence" for a mod only an essence can add.
+        """
         if self._by_text is None:
             self._by_text = {}
-            rows = [(side, fam, False) for side, fam in self._by_family.values()]
-            rows += [(side, row, True) for _, side, row in self.exclusives]
-            for side, row, desecrated in rows:
-                self._by_text.setdefault(mod_template(row["text"]), []).append((side, row, desecrated))
+            rows = [("ordinary", side, fam) for side, fam in self._by_family.values()]
+            rows += [("desecrated", side, row) for _, side, row in self.exclusives]
+            rows += [("bloodmark", row["side"], row) for row in self.raw.get("bloodmarks") or ()]
+            rows += [("essence", e["side"], e) for e in self.essences.values() if e.get("text") and e["family"] not in self._by_family]
+            for kind, side, row in rows:
+                same = self._by_text.setdefault(mod_template(row["text"]), [])
+                if all(row["family"] != other["family"] for _, _, other in same):
+                    same.append((kind, side, row))
         return self._by_text.get(mod_template(text), [])
 
 
@@ -732,6 +739,7 @@ class Item:
         self.corrupted: bool = False
         self.cost: float = 0.0
         self.log: list[tuple[str, Any]] = []
+        self.unread: list[str] = []  # mod lines `parse_item_text` did not recognise
         self.stage_reached: str = "start"
         self.exit_reason: str = "completed"
 
@@ -1357,6 +1365,42 @@ def _infer_tier(
     return resolved, side, 1, 65, val, val, f"{resolved} #", list(pool.family_tags(resolved))
 
 
+def _find_exact_mod(pool: Pool, line: str, side: str | None) -> tuple[str, str, dict[str, Any]] | None:
+    """The one mod of the pool that reads like `line`, or None when there is none or more than one."""
+    found = [f for f in pool.find_text(line) if side in (None, f[1])]
+    return found[0] if len(found) == 1 else None
+
+
+def _exact_mod(pool: Pool, found: tuple[str, str, dict[str, Any]], line: str) -> Mod:
+    kind, side, row = found
+    adds = re.search(r"(\d+(?:\.\d+)?) to (\d+(?:\.\d+)?)", line)
+    numbers = adds.groups() if adds else re.findall(r"[+-]?\d+(?:\.\d+)?", line)[:1]
+    value = int(round(sum(float(n) for n in numbers) / len(numbers))) if numbers else 1
+    if kind == "ordinary":
+        family, side, tier, ilvl, lo, hi, text, tags = _infer_tier(pool, row["family"], value)
+        return Mod(family, side, tier, ilvl, value, text, tags, lo=lo, hi=hi)
+    tags = [*(("bloodmark",) if kind == "bloodmark" else ()), *(row.get("tags") or ())]
+    return Mod(
+        row["family"], side, 0, int(row["ilvl"]), value, row["text"], tags, lo=row["lo"], hi=row["hi"],
+        desecrated=kind == "desecrated", crafted=kind == "essence",
+    )
+
+
+def _pattern_mod(it: Item, line: str, side: str | None) -> Mod | None:
+    """Read a line the pool has no single mod for: Rarity on both sides, or a mod missing from this pool."""
+    for family, pattern in _MOD_PATTERNS:
+        m = pattern.search(line)
+        if not m:
+            continue
+        numbers = [float(g) for g in m.groups()]
+        value = int(round(sum(numbers) / len(numbers))) if numbers else 1
+        if family == "rarity_s" and (side == "prefix" or (side is None and "rarity_s" in it.families())):
+            family = "rarity_p"
+        family, side, tier, ilvl, lo, hi, text, tags = _infer_tier(it.pool, family, value, hint_side=side)
+        return Mod(family, side, tier, ilvl, value, text, tags, lo=lo, hi=hi)
+    return None
+
+
 def parse_item_text(text: str, pool: Pool, default_base: str = "Gold Ring", default_ilvl: int = 82) -> Item:
     """Parse either full PoE 2 Ctrl+C / Alt+Ctrl+C clipboard text, PoB text, or semicolon-separated mods."""
     lines = [ln.strip() for ln in re.split(r"[\r\n;]+", text) if ln.strip()]
@@ -1418,6 +1462,9 @@ def parse_item_text(text: str, pool: Pool, default_base: str = "Gold Ring", defa
         hdr_desecrated = False
         hdr_crafted = False
         hdr_side: str | None = None
+        # Lines after the first header belong to it, so a mod's own lines are always together there.
+        read: list[tuple[str, str | None, int, bool, bool, bool]] = []
+        header = 0
         for ln in block_lines:
             if ln.startswith("{") and ln.endswith("}") and "}" not in ln[1:-1]:
                 low_h = ln.lower()
@@ -1431,6 +1478,7 @@ def parse_item_text(text: str, pool: Pool, default_base: str = "Gold Ring", defa
                     hdr_side = "suffix"
                 else:
                     hdr_side = None
+                header += 1
                 continue
             low_ln = ln.lower()
             if skip_header or any(
@@ -1444,31 +1492,27 @@ def parse_item_text(text: str, pool: Pool, default_base: str = "Gold Ring", defa
             clean = re.sub(r"\([^)]*\)", "", clean)
             clean = _UNSCALABLE_RE.sub("", clean)
             clean = re.sub(r"\s+", " ", clean).strip()
-            for fam_name, pat in _MOD_PATTERNS:
-                m = pat.search(clean)
-                if m:
-                    if len(m.groups()) == 0:
-                        val = 1
-                    elif len(m.groups()) == 2:
-                        val = int(round((float(m.group(1)) + float(m.group(2))) / 2.0))
-                    else:
-                        val = int(round(float(m.group(1))))
-                    # Respect Alt-copy { Prefix/Suffix Modifier } header for dual-side mods like Rarity
-                    if fam_name in ("rarity_s", "rarity_p"):
-                        if hdr_side == "prefix":
-                            fam_name = "rarity_p"
-                        elif hdr_side == "suffix":
-                            fam_name = "rarity_s"
-                        elif "rarity_s" in it.families():
-                            fam_name = "rarity_p"
-                    resolved_fam, side, tier, milvl, lo, hi, mtext, tags = _infer_tier(
-                        pool, fam_name, val, hint_side=hdr_side
-                    )
-                    it.mods.append(Mod(
-                        resolved_fam, side, tier, milvl, val, mtext, tags,
-                        crafted=crafted, desecrated=desecrated, fractured=fractured, lo=lo, hi=hi,
-                    ))
-                    break
+            read.append((clean, hdr_side, header, fractured, desecrated, crafted))
+
+        while read:
+            clean, side, header, fractured, desecrated, crafted = read.pop(0)
+            found = _find_exact_mod(pool, clean, side)
+            # A mod can take two lines. Without headers, only join lines that are not both mods of their own.
+            if read and read[0][2] == header and (header or not (found and _find_exact_mod(pool, read[0][0], side))):
+                for both in (f"{clean} {read[0][0]}", f"{read[0][0]} {clean}"):
+                    joined = _find_exact_mod(pool, both, side)
+                    if joined:
+                        clean, found = both, joined
+                        read.pop(0)
+                        break
+            mod = _exact_mod(pool, found, clean) if found else _pattern_mod(it, clean, side)
+            if mod:
+                mod.fractured |= fractured
+                mod.desecrated |= desecrated
+                mod.crafted |= crafted
+                it.mods.append(mod)
+            elif header or re.search(r"\d", clean):
+                it.unread.append(clean)
 
     # Collapse PoE2 two-line hybrid ES + Mana / ES + Life modifiers when a second `inc_es` line
     # accompanies a `mana` or `life` line (e.g., Focus/Helmet `(21-42)% inc ES` + `+(17-39) Mana`).
