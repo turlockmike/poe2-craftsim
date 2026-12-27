@@ -483,7 +483,8 @@ class Crafter:
         def _resolve_essence_meta(fam_name: str) -> tuple[str, list[str]]:
             try:
                 _, fam = self.pool.find_family(fam_name)
-                return e.get("text", fam["text"]), list(e.get("tags", fam.get("tags", [])))
+                own = {} if len(outcomes) > 1 else e  # with several outcomes, its text names them all
+                return own.get("text", fam["text"]), list(own.get("tags", fam.get("tags", [])))
             except KeyError:
                 return e.get("text", f"{fam_name} #"), list(e.get("tags", list(self.pool.family_tags(fam_name))))
 
