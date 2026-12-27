@@ -8,7 +8,7 @@ from pathlib import Path
 
 import _bootstrap  # noqa: F401
 from poe2_craftsim.exact import exact_add_distribution, exact_desecrate_hit_prob, exact_double_exalt_hit_prob
-from poe2_craftsim.model import CATALYST_TAG_MAP, Item, Mod, Pool
+from poe2_craftsim.model import CATALYST_TAG_MAP, CURRENCY_MIN_ILVL, Item, Mod, Pool
 from poe2_craftsim.ops import Crafter
 from poe2_craftsim.poe2db import _normalize_template, poe2db_slot_to_pool_dict
 
@@ -167,9 +167,9 @@ class GoldenCraftingTests(unittest.TestCase):
                 else:
                     p = sum(d["prob"] for d in exact_add_distribution(it, **kwargs) if hit(d))
             else:
-                entries = it.desecrated_candidates(
-                    step["side"], poolname=step["pool"], min_ilvl=case["action"]["min_modifier_level"]
-                )
+                floor = CURRENCY_MIN_ILVL["ancient_bone"] if step["bone"].startswith("Ancient") else 0
+                self.assertEqual(floor, case["action"]["min_modifier_level"])
+                entries = it.desecrated_candidates(step["side"], poolname=step["pool"], min_ilvl=floor)
                 p = exact_desecrate_hit_prob(entries, hit, k=3, echoes=step["echoes"])
             with self.subTest(case["id"]):
                 self.assertAlmostEqual(p, case["expect"]["value"], places=12)

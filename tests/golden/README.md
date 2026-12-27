@@ -60,6 +60,9 @@ With `"legal": false` the currency cannot be used on the item and must change no
 - A catalyst multiplies the weight of mods with its tag by `1 + 0.2 * q` up to 20% quality, then `+ 0.12` per extra 1%.
 - A normal Rare has 3 prefixes and 3 suffixes.
 
+The catalyst multiplier is Craft of Exile 2's published formula, the same source this library uses. Those
+three cases check the arithmetic around it; they are not separate proof of the multiplier.
+
 ## Left out on purpose
 
 - A plain Exalt with both sides open. How the game picks the side is not in the data, so every Exalt case fixes the side.

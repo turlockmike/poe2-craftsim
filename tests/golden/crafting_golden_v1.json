@@ -439,7 +439,7 @@
       "expect": {"probability": "3194264357041252492620731865871606328016436363/20723853695401204364953028751401181630411187968", "value": 0.15413467031713732},
       "arithmetic": "1 - (1 * 8000 / 61600 * 9000 / 53600 * 41600 / 44600 + 1 * 8000 / 61600 * 7000 / 53600 * 43600 / 46600 + 1 * 8000 / 61600 * 6800 / 53600 * 43800 / 46800 + 3 * 8000 / 61600 * 3400 / 53600 * 47200 / 50200 + 1 * 8000 / 61600 * 5600 / 53600 * 45000 / 48000 + 4 * 8000 / 61600 * 3000 / 53600 * 47600 / 50600 + 1 * 9000 / 61600 * 8000 / 52600 * 41600 / 44600 + 1 * 9000 / 61600 * 7000 / 52600 * 42600 / 45600 + 1 * 9000 / 61600 * 6800 / 52600 * 42800 / 45800 + 3 * 9000 / 61600 * 3400 / 52600 * 46200 / 49200 + 1 * 9000 / 61600 * 5600 / 52600 * 44000 / 47000 + 4 * 9000 / 61600 * 3000 / 52600 * 46600 / 49600 + 1 * 7000 / 61600 * 8000 / 54600 * 43600 / 46600 + 1 * 7000 / 61600 * 9000 / 54600 * 42600 / 45600 + 1 * 7000 / 61600 * 6800 / 54600 * 44800 / 47800 + 3 * 7000 / 61600 * 3400 / 54600 * 48200 / 51200 + 1 * 7000 / 61600 * 5600 / 54600 * 46000 / 49000 + 4 * 7000 / 61600 * 3000 / 54600 * 48600 / 51600 + 1 * 6800 / 61600 * 8000 / 54800 * 43800 / 46800 + 1 * 6800 / 61600 * 9000 / 54800 * 42800 / 45800 + 1 * 6800 / 61600 * 7000 / 54800 * 44800 / 47800 + 3 * 6800 / 61600 * 3400 / 54800 * 48400 / 51400 + 1 * 6800 / 61600 * 5600 / 54800 * 46200 / 49200 + 4 * 6800 / 61600 * 3000 / 54800 * 48800 / 51800 + 3 * 3400 / 61600 * 8000 / 58200 * 47200 / 50200 + 3 * 3400 / 61600 * 9000 / 58200 * 46200 / 49200 + 3 * 3400 / 61600 * 7000 / 58200 * 48200 / 51200 + 3 * 3400 / 61600 * 6800 / 58200 * 48400 / 51400 + 6 * 3400 / 61600 * 3400 / 58200 * 51800 / 54800 + 3 * 3400 / 61600 * 5600 / 58200 * 49600 / 52600 + 12 * 3400 / 61600 * 3000 / 58200 * 52200 / 55200 + 1 * 5600 / 61600 * 8000 / 56000 * 45000 / 48000 + 1 * 5600 / 61600 * 9000 / 56000 * 44000 / 47000 + 1 * 5600 / 61600 * 7000 / 56000 * 46000 / 49000 + 1 * 5600 / 61600 * 6800 / 56000 * 46200 / 49200 + 3 * 5600 / 61600 * 3400 / 56000 * 49600 / 52600 + 4 * 5600 / 61600 * 3000 / 56000 * 50000 / 53000 + 4 * 3000 / 61600 * 8000 / 58600 * 47600 / 50600 + 4 * 3000 / 61600 * 9000 / 58600 * 46600 / 49600 + 4 * 3000 / 61600 * 7000 / 58600 * 48600 / 51600 + 4 * 3000 / 61600 * 6800 / 58600 * 48800 / 51800 + 12 * 3000 / 61600 * 3400 / 58600 * 52200 / 55200 + 4 * 3000 / 61600 * 5600 / 58600 * 50000 / 53000 + 12 * 3000 / 61600 * 3000 / 58600 * 52600 / 55600)",
       "rule": "The Well offers 3 mods drawn by weight, one after another, never two from one group.",
-      "source": "https://github.com/turlockmike/poe2-ledger docs/POE2_1_0_CRAFTING_MECHANICS.md 4"
+      "source": "https://github.com/turlockmike/poe2-ledger docs/POE2_1_0_CRAFTING_MECHANICS.md 4.1; poe2db.tw mod weights"
     },
     {
       "id": "well_ilvl_64_echoes_rerolls_once",
@@ -529,7 +529,7 @@
       "expect": {"probability": "1/4", "value": 0.25},
       "arithmetic": "1 / 4",
       "rule": "An Annulment removes one random mod; Fractured mods cannot be removed.",
-      "source": "https://github.com/turlockmike/poe2-ledger docs/POE2_1_0_CRAFTING_MECHANICS.md 3.4"
+      "source": "https://github.com/turlockmike/poe2-ledger docs/POE2_1_0_CRAFTING_MECHANICS.md 1.9"
     },
     {
       "id": "annul_dextral_only_suffixes",
@@ -541,7 +541,7 @@
       "expect": {"probability": "1/3", "value": 0.3333333333333333},
       "arithmetic": "1 / 3",
       "rule": "Dextral Annulment removes a random suffix.",
-      "source": "https://github.com/turlockmike/poe2-ledger docs/POE2_1_0_CRAFTING_MECHANICS.md 5.5"
+      "source": "Omen of Dextral Annulment item text"
     },
     {
       "id": "annul_omen_of_light_only_desecrated",
@@ -634,7 +634,7 @@
       "expect": {"probability": "1", "value": 1.0},
       "arithmetic": "1",
       "rule": "A Fractured mod is never removed, so Whittling takes the next lowest: Evasion 70.",
-      "source": "https://github.com/turlockmike/poe2-ledger docs/POE2_1_0_CRAFTING_MECHANICS.md 3.4"
+      "source": "https://github.com/turlockmike/poe2-ledger docs/POE2_1_0_CRAFTING_MECHANICS.md 1.9"
     }
   ]
 }

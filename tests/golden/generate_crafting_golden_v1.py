@@ -359,7 +359,7 @@ def build(pools: dict[str, Any]) -> list[dict[str, Any]]:
           arithmetic=three_draws({"Life": 8000, "Mana": 9000, "Evasion": 7000, "Physical": 6800, "Fire": 3400, "Cold": 3400,
                                   "Lightning": 3400, "Accuracy": 5600, "Fire %": 3000, "Cold %": 3000, "Lightning %": 3000,
                                   "Chaos %": 3000}, 3000),
-          rule=well_rule, source=MECHANICS + " 4")
+          rule=well_rule, source=MECHANICS + " 4.1; " + weights)
     b.add("well_ilvl_64_echoes_rerolls_once", "Ring", [("suffix", "FireResistance", 60)], bone, [left, "Omen of Abyssal Echoes"],
           ilvl=64, event="offers", query={"groups": ["ItemFoundRarityIncreasePrefix"]},
           arithmetic="1 - (1 - (" + three_draws({"Life": 8000, "Mana": 9000, "Evasion": 7000, "Physical": 6800, "Fire": 3400,
@@ -398,10 +398,10 @@ def build(pools: dict[str, Any]) -> list[dict[str, Any]]:
     annul = "Orb of Annulment"
     b.add("annul_skips_fractured_mods", "Ring", [life, mana, fire, cold, (*strength, {"fractured": True})], annul,
           event="removes", query={"groups": ["ColdResistance"]},
-          arithmetic="1 / 4", rule="An Annulment removes one random mod; Fractured mods cannot be removed.", source=MECHANICS + " 3.4")
+          arithmetic="1 / 4", rule="An Annulment removes one random mod; Fractured mods cannot be removed.", source=MECHANICS + " 1.9")
     b.add("annul_dextral_only_suffixes", "Ring", [life, mana, fire, cold, strength], annul, ["Omen of Dextral Annulment"],
           event="removes", query={"groups": ["ColdResistance"]},
-          arithmetic="1 / 3", rule="Dextral Annulment removes a random suffix.", source=MECHANICS + " 5.5")
+          arithmetic="1 / 3", rule="Dextral Annulment removes a random suffix.", source="Omen of Dextral Annulment item text")
     b.add("annul_omen_of_light_only_desecrated", "Ring", [life, fire, ("suffix", "IncreasedSpeed", 65, {"desecrated": True})], annul,
           ["Omen of Light"], event="removes", query={"groups": ["IncreasedSpeed"]},
           arithmetic="1", rule="Omen of Light makes the Annulment remove the Desecrated mod.", source=MECHANICS + " 1.4")
@@ -434,7 +434,7 @@ def build(pools: dict[str, Any]) -> list[dict[str, Any]]:
     b.add("whittling_skips_fractured_mods", "Ring", [(*life, {"fractured": True}), mana, evasion, fire, cold, strength], "Chaos Orb",
           ["Omen of Whittling"], event="removes", query={"groups": ["IncreasedEvasionRating"]},
           arithmetic="1", rule="A Fractured mod is never removed, so Whittling takes the next lowest: Evasion 70.",
-          source=MECHANICS + " 3.4")
+          source=MECHANICS + " 1.9")
     return b.cases
 
 
