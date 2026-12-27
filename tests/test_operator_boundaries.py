@@ -6,7 +6,7 @@ from unittest import mock
 import _bootstrap  # noqa: F401
 from poe2_craftsim.exact import TargetMod, exact_double_exalt_hit_prob
 from poe2_craftsim.mdp import _make_representative_item
-from poe2_craftsim.model import Item, Mod, Pool
+from poe2_craftsim.model import Item, Mod, Pool, catalyst_expected_gain
 from poe2_craftsim.ops import Crafter
 from support import RingPoolTestCase
 
@@ -43,6 +43,15 @@ class OperatorBoundaryTests(RingPoolTestCase):
                 self.assertTrue(self.crafter(recipe).op_cat_exalt(it, step))
             self.assertEqual(roll.call_args.kwargs["bias"], 3.0)
             self.assertEqual(roll.call_args.kwargs["bias_tag"], "fire")
+
+    def test_expected_catalyst_gain_by_item_level(self):
+        """round(30 * e^(-ilvl / 30) - 0.3), at least 1; a gain of 1 has a 20% chance to be 2."""
+        for ilvl, gain in (
+            (30, 11.0),   # 30 / e - 0.3 = 10.74
+            (82, 2.0),    # 30 * e^-2.733 - 0.3 = 1.65
+            (100, 1.2),   # 30 * e^-3.333 - 0.3 = 0.77 -> 1, so 0.8 * 1 + 0.2 * 2
+        ):
+            self.assertEqual(catalyst_expected_gain(ilvl), gain)
 
     def test_double_exalt_adds_only_as_many_mods_as_there_are_open_slots(self):
         """Greater Exaltation on a 3-prefix, 1-suffix ring adds 2 mods; with one slot left it adds 1."""
