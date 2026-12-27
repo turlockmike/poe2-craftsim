@@ -45,6 +45,7 @@ Example output (`run`):
   ...
   Based on estimates, not game data (see estimates.py):
   estimate well_split (likely): One Well of Souls choice is always a Desecrated-only mod and each other choice is one 8% of the time.
+  ...
 ```
 
 ### 2. Solve a single craft with the exact MDP optimizer
