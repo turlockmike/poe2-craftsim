@@ -10,8 +10,9 @@ from poe2_craftsim.model import (
     Mod,
     Pool,
 )
-from poe2_craftsim.ops import Crafter, _draw_desecrate_offer
+from poe2_craftsim.ops import Crafter
 from poe2_craftsim.poe2db import poe2db_slot_to_pool_dict
+from poe2_craftsim.well import draw_offer
 from support import RingPoolTestCase
 
 
@@ -138,7 +139,7 @@ class DataSourcesTests(RingPoolTestCase):
         entries = item().desecrated_candidates("suffix", include_normal=True, lich_weight=100)
         self.assertEqual(len(entries), 5)
         for seed in range(20):
-            offer = _draw_desecrate_offer(entries, 3, random.Random(seed))
+            offer = draw_offer(entries, 3, random.Random(seed))
             self.assertEqual(len(offer), 2)
             self.assertIn("strength", [o["family"] for o in offer])
         self.assertAlmostEqual(exact_desecrate_hit_prob(entries, lambda e: e["family"] == "gem_level_minion"), 1 / 4, places=12)

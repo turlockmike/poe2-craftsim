@@ -21,7 +21,8 @@ from poe2_craftsim.model import (
     Pool,
     load_json,
 )
-from poe2_craftsim.ops import Crafter, _draw_desecrate_offer
+from poe2_craftsim.ops import Crafter
+from poe2_craftsim.well import draw_offer
 from support import ROOT, RingPoolTestCase
 
 
@@ -39,7 +40,7 @@ class ExactOddsTests(RingPoolTestCase):
         p_exact = exact_desecrate_hit_prob(entries, is_hit, k=3, echoes=0)
         rng = random.Random(123)
         trials = 20000
-        hits = sum(1 for _ in range(trials) if any(is_hit(o) for o in _draw_desecrate_offer(entries, k=3, rng=rng)))
+        hits = sum(1 for _ in range(trials) if any(is_hit(o) for o in draw_offer(entries, k=3, rng=rng)))
         self.assertAlmostEqual(p_exact, hits / trials, delta=0.015)
 
     def test_markov_absorbing_chain_and_stop_counterfactuals(self):

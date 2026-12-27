@@ -6,9 +6,13 @@ import json
 import re
 from typing import Any
 
-from .model import SANGUAR_ESSENCES, Pool, classify_item_slot
+from .estimates import (
+    PATCH_1_0_1_CAST_SPEED_WEIGHT,
+    PATCH_1_0_1_LIFE_REGEN_WEIGHT,
+    PATCH_1_0_1_RING_DAMAGE_WEIGHT,
+)
+from .model import _RANGE_RE, SANGUAR_ESSENCES, Pool, classify_item_slot
 
-_RANGE_RE = re.compile(r"\(([+-]?\d+(?:\.\d+)?)[\u2012\u2013\u2014\u2015-]([+-]?\d+(?:\.\d+)?)\)")
 _ADDS_FLAT_RE = re.compile(
     r"Adds\s+(?:\((\d+(?:\.\d+)?)[\u2012\u2013\u2014\u2015-](\d+(?:\.\d+)?)\)|(\d+(?:\.\d+)?))\s+to\s+"
     r"(?:\((\d+(?:\.\d+)?)[\u2012\u2013\u2014\u2015-](\d+(?:\.\d+)?)\)|(\d+(?:\.\d+)?))",
@@ -17,27 +21,27 @@ _ADDS_FLAT_RE = re.compile(
 _SINGLE_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)")
 _GEM_LVL_RE = re.compile(r"to level of all ([a-z ]+?) skills", re.I)
 
-# Map verbose poe2db ModFamilyList keys into clean canonical family IDs used by op_flux & recipes.
+# Map whole poe2db ModFamilyList keys ("FlaskExtraLifeRegeneration" is not "LifeRegeneration") into clean canonical family IDs used by op_flux & recipes.
 _CANONICAL_FAMILY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"FireResistance$", re.I), "fire_res"),
-    (re.compile(r"ColdResistance$", re.I), "cold_res"),
-    (re.compile(r"LightningResistance$", re.I), "ltng_res"),
-    (re.compile(r"ChaosResistance$", re.I), "chaos_res"),
-    (re.compile(r"AllResistances$", re.I), "all_res"),
-    (re.compile(r"IncreasedLife$", re.I), "life"),
-    (re.compile(r"IncreasedMana$", re.I), "mana"),
-    (re.compile(r"LocalIncreasedEnergyShield$", re.I), "flat_es"),
-    (re.compile(r"LocalIncreasedEnergyShieldPercent$", re.I), "inc_es"),
-    (re.compile(r"MovementVelocity$", re.I), "move_speed"),
-    (re.compile(r"Spirit$", re.I), "spirit"),
-    (re.compile(r"CastSpeed$", re.I), "cast_speed"),
-    (re.compile(r"FireDamagePercentage$", re.I), "fire_pct"),
-    (re.compile(r"ColdDamagePercentage$", re.I), "cold_pct"),
-    (re.compile(r"LightningDamagePercentage$", re.I), "ltng_pct"),
-    (re.compile(r"IncreasedChaosDamage$", re.I), "chaos_pct"),
-    (re.compile(r"SpellDamage$", re.I), "spelldamage"),
-    (re.compile(r"LifeRegeneration$", re.I), "life_regen"),
-    (re.compile(r"MinionGainPuppetMasterOnCommand$", re.I), "puppet_master_chance"),
+    (re.compile(r"^FireResistance$", re.I), "fire_res"),
+    (re.compile(r"^ColdResistance$", re.I), "cold_res"),
+    (re.compile(r"^LightningResistance$", re.I), "ltng_res"),
+    (re.compile(r"^ChaosResistance$", re.I), "chaos_res"),
+    (re.compile(r"^AllResistances$", re.I), "all_res"),
+    (re.compile(r"^IncreasedLife$", re.I), "life"),
+    (re.compile(r"^IncreasedMana$", re.I), "mana"),
+    (re.compile(r"^LocalIncreasedEnergyShield$", re.I), "flat_es"),
+    (re.compile(r"^LocalIncreasedEnergyShieldPercent$", re.I), "inc_es"),
+    (re.compile(r"^MovementVelocity$", re.I), "move_speed"),
+    (re.compile(r"^Spirit$", re.I), "spirit"),
+    (re.compile(r"^(Increased)?CastSpeed$", re.I), "cast_speed"),
+    (re.compile(r"^FireDamagePercentage$", re.I), "fire_pct"),
+    (re.compile(r"^ColdDamagePercentage$", re.I), "cold_pct"),
+    (re.compile(r"^LightningDamagePercentage$", re.I), "ltng_pct"),
+    (re.compile(r"^IncreasedChaosDamage$", re.I), "chaos_pct"),
+    (re.compile(r"^SpellDamage$", re.I), "spelldamage"),
+    (re.compile(r"^LifeRegeneration$", re.I), "life_regen"),
+    (re.compile(r"^MinionGainPuppetMasterOnCommand$", re.I), "puppet_master_chance"),
 ]
 
 _REPLACING_ESSENCE_PREFIXES = (
@@ -96,11 +100,11 @@ def _parse_bounds(text: str) -> tuple[int, int]:
         hi = int(round((float(ranges[0][1]) + float(ranges[1][1])) / 2.0))
         return min(lo, hi), max(lo, hi)
     if len(ranges) == 1:
-        lo, hi = int(float(ranges[0][0])), int(float(ranges[0][1]))
+        lo, hi = int(round(float(ranges[0][0]))), int(round(float(ranges[0][1])))
         return min(lo, hi), max(lo, hi)
     m2 = _SINGLE_RE.search(text)
     if m2:
-        v = int(float(m2.group(1)))
+        v = int(round(float(m2.group(1))))
         return v, v
     return 1, 1
 
@@ -268,7 +272,7 @@ def apply_patch_1_0_1_adjustments(
                     if key in _PATCH_1_0_1_RING_DMG_PCT_RANGES:
                         t[2], t[3] = _PATCH_1_0_1_RING_DMG_PCT_RANGES[key]
                     if not already_scaled and t[4] > 1:
-                        t[4] = max(1, int(round(float(t[4]) * 1.5)))
+                        t[4] = max(1, int(round(float(t[4]) * PATCH_1_0_1_RING_DAMAGE_WEIGHT)))
         for fam in out.get("suffixes", []):
             fn = fam.get("family")
             tiers = fam.get("tiers", [])
@@ -277,13 +281,13 @@ def apply_patch_1_0_1_adjustments(
                 if not already_scaled:
                     for t in tiers:
                         if t[4] > 1:
-                            t[4] = max(1, int(round(float(t[4]) * 1.25)))
+                            t[4] = max(1, int(round(float(t[4]) * PATCH_1_0_1_CAST_SPEED_WEIGHT)))
             elif fn in _LIFE_REGEN_FAMILIES:
                 already_scaled = bool(tiers) and all(int(t[4]) <= 800 for t in tiers if t[4] > 1)
                 if not already_scaled:
                     for t in tiers:
                         if t[4] > 1:
-                            t[4] = max(1, int(round(float(t[4]) * 0.8)))
+                            t[4] = max(1, int(round(float(t[4]) * PATCH_1_0_1_LIFE_REGEN_WEIGHT)))
     elif slot == "amulet":
         for fam in out.get("prefixes", []):
             if fam.get("family") in _AMULET_SPELL_DMG_FAMILIES:
@@ -299,13 +303,13 @@ def apply_patch_1_0_1_adjustments(
                 if not already_scaled:
                     for t in tiers:
                         if t[4] > 1:
-                            t[4] = max(1, int(round(float(t[4]) * 1.25)))
+                            t[4] = max(1, int(round(float(t[4]) * PATCH_1_0_1_CAST_SPEED_WEIGHT)))
             elif fn in _LIFE_REGEN_FAMILIES:
                 already_scaled = bool(tiers) and all(int(t[4]) <= 800 for t in tiers if t[4] > 1)
                 if not already_scaled:
                     for t in tiers:
                         if t[4] > 1:
-                            t[4] = max(1, int(round(float(t[4]) * 0.8)))
+                            t[4] = max(1, int(round(float(t[4]) * PATCH_1_0_1_LIFE_REGEN_WEIGHT)))
 
     out["_patch_1_0_1_applied"] = True
     return out
@@ -377,6 +381,7 @@ def poe2db_slot_to_pool_dict(
                     "text": sample_text,
                     "tags": _normalize_tags(raw_tags, sample_text),
                     "tiers": tiers,
+                    **({"weight_known": False} if any(t.get("weight_known") is False for t in b_tiers) else {}),
                 })
     if has_patch_1_0_1_weights:
         out["_patch_1_0_1_applied"] = True
@@ -406,18 +411,24 @@ def poe2db_slot_to_pool_dict(
                 "tags": _normalize_tags(d.get("tags"), txt),
             })
 
-    for e in slot_data.get("essence", []):
+    group_of_name = {fam["family"]: fam["group"] for key in ("prefixes", "suffixes") for fam in out[key]}
+
+    def special_family(raw_family: str, name: str, text: str, side: str) -> str:
+        """Family of an essence or Bloodmark mod: named by its text, unless that name is another group's."""
+        family = _canonical_family("", text, side=side)
+        if family == "mod" or (raw_family and group_of_name.get(family, raw_family) != raw_family):
+            family = _canonical_family(raw_family or name, "", side=side)
+        return family
+
+    for e in [*slot_data.get("essence", []), *slot_data.get("perfect_essence", [])]:
         nm = str(e.get("name", "")).strip()
         txt = str(e.get("str", "")).strip()
-        if not nm or not txt:
+        # The Essence of the Abyss adds a mark that only a later bone can turn into a mod; op_essence does not model it.
+        if not nm or not txt or nm == "Essence of the Abyss":
             continue
         lo, hi = _parse_bounds(txt)
         side = "prefix" if e.get("gen") == "prefix" else "suffix"
-        # Pass empty raw_family first so text-based canonical family matching wins over essence display name;
-        # fall back to raw poe2db family or essence slug when text has no canonical family match.
-        fam_name = _canonical_family("", txt, side=side)
-        if fam_name == "mod":
-            fam_name = _canonical_family(str(e.get("family", "")) or nm, txt, side=side)
+        fam_name = special_family(str(e.get("family", "")), nm, txt, side)
         replaces = nm.startswith(_REPLACING_ESSENCE_PREFIXES) or "Alloy" in nm
         is_breach = nm == "Essence of the Breach"
         if nm in out["essences"]:
@@ -427,10 +438,12 @@ def poe2db_slot_to_pool_dict(
             if fam_name not in outcomes:
                 outcomes.append(fam_name)
             prev["outcomes"] = outcomes
+            prev["groups"][fam_name] = str(e.get("family", "")) or fam_name
             continue
         entry: dict[str, Any] = {
             "side": side,
             "family": fam_name,
+            "groups": {fam_name: str(e.get("family", "")) or fam_name},
             "ilvl": int(e.get("ilvl", 65)),
             "lo": lo,
             "hi": hi,
@@ -457,7 +470,8 @@ def poe2db_slot_to_pool_dict(
             "text": txt,
             "lo": lo,
             "hi": hi,
-            "family": _canonical_family(str(bm.get("family", "")) or txt, txt, side="suffix"),
+            "family": special_family(str(bm.get("family", "")), txt, txt, "suffix"),
+            "group": str(bm.get("family", "")) or None,
             "tags": _normalize_tags(bm.get("tags"), txt),
         })
     return apply_patch_1_0_1_adjustments(out, slot_name) if apply_1_0_1 else out

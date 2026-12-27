@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from operator import itemgetter, mul
 from typing import Any
 
+from .estimates import PriceList
 from .model import (
     CATALYST_TAG_MAP,
-    DEFAULT_LICH_WEIGHT,
     Item,
     Mod,
     Pool,
@@ -23,8 +23,8 @@ from .odds import (
     _slot_craft_rules,
     _worst_tier,
     exact_add_distribution,
-    exact_desecrate_hit_prob,
 )
+from .well import Well
 
 # --- Exact Single-Craft MDP Optimal-Policy Solver ----------------------------
 # Abstract state tuple:
@@ -315,11 +315,12 @@ class _CraftProblem:
 
     def __init__(self, spec: dict[str, Any], pool: Pool, prices: dict[str, float], recovery: _Recovery):
         self.pool = pool
-        self.prices = prices
+        self.price = PriceList(prices)
         self.recovery = recovery
         self.base = spec.get("base", "Gold Ring")
         self.ilvl = int(spec.get("ilvl", 82))
-        self.lich_weight = float(spec.get("lich_weight", DEFAULT_LICH_WEIGHT))
+        if "lich_weight" in spec:
+            raise SystemExit("target: `lich_weight` is gone; the Well of Souls model is in estimates.py")
         self.targets = [
             TargetMod(
                 label=t["label"],
@@ -332,9 +333,7 @@ class _CraftProblem:
             for t in spec["targets"]
         ]
         self.goal_mask = (1 << len(self.targets)) - 1
-        base_info = pool.bases.get(self.base, {})
-        self.max_p = int(base_info.get("max_prefix", 3))
-        self.max_s = int(base_info.get("max_suffix", 3))
+        self.max_p, self.max_s = Item(self.base, self.ilvl, pool).max_affixes("rare")
         self.start: MdpState = (
             1 if spec.get("start_rarity", "magic") == "magic" else 2,
             sum(1 << i for i in {int(idx) for idx in spec.get("start_hits", [])}),
@@ -354,11 +353,10 @@ class _CraftProblem:
         # in `desec_state` share one distribution.
         self._dist_memo: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
         self._match_memo: dict[tuple[str, str, int], int] = {}
+        # Which estimates the odds of an action depend on, for the actions that need any.
+        self.estimates: dict[tuple[MdpState, str], set[str]] = {}
 
     # --- Reading a state ---
-    def price(self, name: str, default: float) -> float:
-        return float(self.prices.get(name, default))
-
     def hit_counts(self, hit_mask: int) -> tuple[int, int]:
         """How many prefix and suffix targets the item already has."""
         sides = [t.side for i, t in enumerate(self.targets) if hit_mask & (1 << i)]
@@ -424,21 +422,26 @@ class _CraftProblem:
             actions += step(rep, state)
         return actions
 
-    def _add_action(self, name: str, cost: float, dist: list[dict[str, Any]], state: MdpState, new_rarity: int) -> list[Action]:
+    def _add_action(
+        self, rep: Item, name: str, cost: float, dist: list[dict[str, Any]], state: MdpState, new_rarity: int,
+        estimates: tuple[str, ...] = (),
+    ) -> list[Action]:
         """The action that adds one mod drawn from `dist`; nothing when no mod can be added."""
         if not dist:
             return []
+        by_weight = {"side_by_weight"} if len({d["side"] for d in dist}) == 2 else set()
+        self.estimates[state, name] = by_weight | rep.estimates() | set(estimates)
         return [(name, cost, _dist_to_transitions(dist, state, self.targets, new_rarity, self._match_memo))]
 
     def _augment_actions(self, rep: Item, state: MdpState) -> list[Action]:
         if sum(self.hit_counts(state[1])) + state[2] + state[3] >= 2:
             return []
         orbs = [("normal", "Orb of Augmentation"), ("greater_magic", "Greater Orb of Augmentation")]
-        if "Perfect Orb of Augmentation" in self.prices:
+        if "Perfect Orb of Augmentation" in self.price.prices:
             orbs.append(("perfect_magic", "Perfect Orb of Augmentation"))
         actions: list[Action] = []
         for grade, name in orbs:
-            actions += self._add_action(name, self.price(name, 1.0), exact_add_distribution(rep, grade=grade), state, 1)
+            actions += self._add_action(rep, name, self.price(name), exact_add_distribution(rep, grade=grade), state, 1)
         return actions
 
     def _regal_actions(self, rep: Item, state: MdpState) -> list[Action]:
@@ -446,7 +449,7 @@ class _CraftProblem:
         rare.rarity = "rare"
         actions: list[Action] = []
         for grade, name in (("normal", "Regal Orb"), ("perfect", "Perfect Regal Orb")):
-            actions += self._add_action(name, self.price(name, 1.2), exact_add_distribution(rare, grade=grade), state, 2)
+            actions += self._add_action(rare, name, self.price(name), exact_add_distribution(rare, grade=grade), state, 2)
         return actions
 
     def _essence_actions(self, rep: Item, state: MdpState) -> list[Action]:
@@ -459,7 +462,7 @@ class _CraftProblem:
                 continue
             for i, target in self.missing(hit_mask, essence["side"]):
                 if target.allow_essence and essence["family"] in target.families:
-                    actions.append((name, self.price(name, 50.0), [((2, hit_mask | (1 << i), jp, js, 0), 1.0)]))
+                    actions.append((name, self.price(name), [((2, hit_mask | (1 << i), jp, js, 0), 1.0)]))
                     break
         return actions
 
@@ -481,26 +484,28 @@ class _CraftProblem:
         if open_p > 0 and open_s > 0:
             for side, word in (("prefix", "Sinistral"), ("suffix", "Dextral")):
                 if any(t.side == side for _, t in missing):
-                    sides.append((side, self.price(f"Omen of {word} Exaltation", 5.0), f" + {word}"))
+                    sides.append((side, self.price(f"Omen of {word} Exaltation"), f" + {word}"))
 
         useful_tags: set[str] = set()
         if self.allow_catalysts:
             useful_tags.update(*(self.pool.family_tags(fam) for _, t in missing for fam in t.families))
         catalysts = [(name, tag) for name, tag in CATALYST_TAG_MAP.items() if tag in useful_tags]
-        omen_cost = self.price("Omen of Catalysing Exaltation", 16.0)
+        omen_cost = self.price("Omen of Catalysing Exaltation")
 
         actions: list[Action] = []
         for grade, orb in (("normal", "Exalted Orb"), ("greater", "Greater Exalted Orb"), ("perfect", "Perfect Exalted Orb")):
             for side, side_cost, label in sides:
-                cost = self.price(orb, 1.0) + side_cost
-                actions += self._add_action(f"{orb}{label}", cost, self._exalt_dist(rep, state, side, grade), state, 2)
+                cost = self.price(orb) + side_cost
+                actions += self._add_action(rep, f"{orb}{label}", cost, self._exalt_dist(rep, state, side, grade), state, 2)
                 for catalyst, tag in catalysts:
                     actions += self._add_action(
+                        rep,
                         f"{catalyst} + Catalysing + {orb}{label}",
-                        cost + omen_cost + _catalyst_fill_cost(rep, catalyst, self.prices),
+                        cost + omen_cost + _catalyst_fill_cost(rep, catalyst, self.price),
                         self._exalt_dist(rep, state, side, grade, tag),
                         state,
                         2,
+                        ("catalyst_weight", "catalyst_gain"),
                     )
         return actions
 
@@ -514,9 +519,9 @@ class _CraftProblem:
             wanted = [(i, t) for i, t in self.missing(state[1], side) if t.allow_desecrated]
             if open_here <= 0 or not wanted:
                 continue
-            cost, label = self.price(self.bone, 195.0), ""
+            cost, label = self.price(self.bone), ""
             if open_p > 0 and open_s > 0:
-                cost += self.price(f"Omen of {word} Necromancy", 1.5)
+                cost += self.price(f"Omen of {word} Necromancy")
                 label = f" + {word} Necro"
             actions += self._reveal_actions(rep, state, side, wanted, cost, f"{self.bone.split()[-1]} ({side}){label}")
         return actions
@@ -526,28 +531,30 @@ class _CraftProblem:
     ) -> list[Action]:
         """The Well of Souls outcomes of one bone: take a wanted mod if one is offered, else a junk mod."""
         _, hit_mask, jp, js, _ = state
-        entries = rep.desecrated_candidates(side=side, poolname=None, include_normal=True, lich_weight=self.lich_weight)
+        well = Well(rep, side)
 
         def any_wanted(e: dict[str, Any]) -> bool:
             return any(t.matches(e["family"], e["tier"]) for _, t in wanted)
 
         # The chance of a hit is split among the wanted targets by how likely each one is alone.
         shares = [
-            (i, max(1e-9, exact_desecrate_hit_prob(entries, lambda e, t=t: t.matches(e["family"], e["tier"]))))
+            (i, max(1e-9, well.hit_prob(lambda e, t=t: t.matches(e["family"], e["tier"]))))
             for i, t in wanted
         ]
         total = sum(w for _, w in shares)
         miss = (2, hit_mask, jp + (side == "prefix"), js + (side == "suffix"), 1)
         actions: list[Action] = []
         for echoes in (0, 1):
-            p_hit = exact_desecrate_hit_prob(entries, any_wanted, echoes=echoes)
+            p_hit = well.hit_prob(any_wanted, echoes)
             if p_hit <= 0:
                 continue
             outcomes: Transitions = [((2, hit_mask | (1 << i), jp, js, 2), p_hit * (w / total)) for i, w in shares]
             if p_hit < 1.0:
                 outcomes.append((miss, 1.0 - p_hit))
-            echo_cost = self.price("Omen of Abyssal Echoes", 110.0) if echoes else 0.0
-            actions.append((label + (" + Echoes" if echoes else ""), cost + echo_cost, outcomes))
+            echo_cost = self.price("Omen of Abyssal Echoes") if echoes else 0.0
+            name = label + (" + Echoes" if echoes else "")
+            self.estimates[state, name] = well.estimates() | rep.estimates(well=True)
+            actions.append((name, cost + echo_cost, outcomes))
         return actions
 
     def _light_actions(self, rep: Item, state: MdpState) -> list[Action]:
@@ -555,7 +562,7 @@ class _CraftProblem:
         _, hit_mask, jp, js, ds = state
         if not self.allow_light or ds != 1 or jp + js <= 0:
             return []
-        cost = self.price("Omen of Light", 1000.0) + self.price("Orb of Annulment", 165.0)
+        cost = self.price("Omen of Light") + self.price("Orb of Annulment")
         # The state does not say which side the mod is on: assume the side that blocks a target.
         on_prefix = jp > 0 and (js == 0 or bool(self.missing(hit_mask, "prefix")))
         after = (2, hit_mask, jp - on_prefix, js - (not on_prefix), 0)
@@ -576,7 +583,7 @@ class _CraftProblem:
         for i in range(len(self.targets)):
             if hit_mask & (1 << i):
                 outcomes.append(((2, hit_mask & ~(1 << i), jp, js, 0 if ds == 2 else ds), 1.0 / total))
-        return [("Orb of Annulment", self.price("Orb of Annulment", 165.0), outcomes)]
+        return [("Orb of Annulment", self.price("Orb of Annulment"), outcomes)]
 
 
 def _best_policy(
@@ -612,6 +619,7 @@ def _policy_rows(problem: _CraftProblem, V: dict[MdpState, float], policy: dict[
             "step_cost_ex": cost,
             "p_progress": sum(p for nxt, p in outcomes if nxt[1].bit_count() > state[1].bit_count()),
             "expected_remaining_ex": V[state],
+            "estimates": sorted(problem.estimates.get((state, name), ())),
         })
     return rows
 
@@ -666,6 +674,7 @@ def solve_mdp(
     if V[problem.start] < INF and mc_rollouts > 0:
         costs = _rollout_costs(policy, problem.start, problem.goal_mask, recovery.base_cost, mc_rollouts, seed)
 
+    policy_rows = _policy_rows(problem, V, policy)
     return {
         "name": spec.get("name", "Single Craft MDP"),
         "base": problem.base,
@@ -683,6 +692,8 @@ def solve_mdp(
         "mc_p50_ex": _percentile(costs, 50),
         "mc_p90_ex": _percentile(costs, 90),
         "mc_p95_ex": _percentile(costs, 95),
-        "policy": _policy_rows(problem, V, policy),
-        "div_ex": float(prices.get("Divine Orb", 270.0)),
+        "policy": policy_rows,
+        "estimates": sorted({key for row in policy_rows for key in row["estimates"]}),
+        "missing_prices": sorted(problem.price.missing),
+        "div_ex": problem.price("Divine Orb"),
     }

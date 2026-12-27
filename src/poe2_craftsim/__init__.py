@@ -17,7 +17,6 @@ from .markov import analyze_funnel_stops, evaluate_markov_recipe, solve_absorbin
 from .model import (
     BLOODVIAL_RULES,
     CURRENCY_MIN_ILVL,
-    DEFAULT_LICH_WEIGHT,
     FORGEMARK_RULES,
     GNAWED_BONE_MAX_ILVL,
     PATCH_1_0_1_ITEMS,
@@ -53,7 +52,6 @@ __all__ = [
     "__version__",
     "BLOODVIAL_RULES",
     "CURRENCY_MIN_ILVL",
-    "DEFAULT_LICH_WEIGHT",
     "FORGEMARK_RULES",
     "GNAWED_BONE_MAX_ILVL",
     "PATCH_1_0_1_ITEMS",

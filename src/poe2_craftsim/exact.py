@@ -11,7 +11,7 @@ Combines the best analytical ideas from POE2_HTC, poe2brain, and solven-eu:
    Greater Essences, Desecrate + Echoes, Annul, Omen of Light, and Restart/Buy Base),
    then validates with a Monte Carlo rollout to report p10/p50/p90/p95 cost percentiles.
 
-The code lives in `odds`, `next_action`, `sweetspot` and `mdp`; this module keeps the
+The code lives in `odds`, `well`, `next_action`, `sweetspot` and `mdp`; this module keeps the
 original `poe2_craftsim.exact` import path working.
 """
 from .mdp import solve_mdp
@@ -26,10 +26,10 @@ from .odds import (
     compute_block_summary,
     confidence_tries,
     exact_add_distribution,
-    exact_desecrate_hit_prob,
     exact_double_exalt_hit_prob,
 )
 from .sweetspot import find_ilvl_sweetspot
+from .well import exact_desecrate_hit_prob
 
 __all__ = [
     "TargetMod",

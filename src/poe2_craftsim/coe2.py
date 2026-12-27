@@ -204,6 +204,7 @@ class Coe2Database:
 
             entry = {
                 "family": fam_slug,
+                "group": raw_group,
                 "coe2_mod_id": mid,
                 "text": str(mod.get("name_modifier", raw_group)),
                 "tags": self._mod_tags(mod),

@@ -9,6 +9,18 @@ from functools import lru_cache
 from types import CodeType
 from typing import Any
 
+from .estimates import (
+    CATALYST_BASE_QUALITY,
+    CATALYST_DOUBLE_GAIN_CHANCE,
+    CATALYST_GAIN_DECAY,
+    CATALYST_GAIN_MAX,
+    CATALYST_GAIN_OFFSET,
+    CATALYST_GAIN_SCALE,
+    CATALYST_RATE,
+    CATALYST_RATE_ABOVE,
+    HIDDEN_WEIGHT,
+)
+
 # Verified PoE 2 1.0 / 1.0.1 Minimum Modifier Level gates (poe2db / Craft of Exile 2).
 # Note: Minimum Modifier Level NEVER removes a mod family from the pool (Family
 # Retention): if no tier of a family meets the floor, the highest rollable tier
@@ -353,9 +365,6 @@ def is_bloodvial_eligible(bloodvial_name: str, base_or_slot: str) -> bool:
         return False
     return slot in rule["slots"]
 
-# Empirically measured Lich/desecrated mod weight when no faction omen is used
-# (POE2_HTC: measured from 40 bone offerings; poe2db placeholder of 1 is wrong).
-DEFAULT_LICH_WEIGHT: float = 2500.0
 
 FLAT_FAMILIES = {"phys_att", "fire_att", "cold_att", "ltng_att"}
 RES_FAMILIES = {"fire_res", "cold_res", "ltng_res"}
@@ -400,40 +409,30 @@ def load_json(path: str) -> Any:
         return json.load(f)
 
 
-def catalyst_gain(ilvl: int, rng: random.Random | None = None) -> int:
-    """Exact Craft-of-Exile / PoE 2 quality gain per catalyst use at `ilvl`.
+def _catalyst_base_gain(ilvl: int) -> int:
+    raw = CATALYST_GAIN_SCALE * math.exp(-ilvl / CATALYST_GAIN_DECAY) - CATALYST_GAIN_OFFSET
+    return int(math.floor(max(1.0, min(CATALYST_GAIN_MAX, raw)) + 0.5))
 
-    Formula: round(clamp(30 * exp(-ilvl / 30) - 0.3, 1, 20));
-    when base gain is 1, 20% chance to grant 2.
-    """
-    raw = max(1.0, min(20.0, 30.0 * math.exp(-ilvl / 30.0) - 0.3))
-    n = int(math.floor(raw + 0.5))
-    if n == 1:
-        r = rng.random() if rng is not None else random.random()
-        if r < 0.2:
-            return 2
+
+def catalyst_gain(ilvl: int, rng: random.Random | None = None) -> int:
+    """Quality added by one catalyst at item level `ilvl` (estimate `catalyst_gain`)."""
+    n = _catalyst_base_gain(ilvl)
+    if n == 1 and (rng if rng is not None else random).random() < CATALYST_DOUBLE_GAIN_CHANCE:
+        return 2
     return n
 
 
 def catalyst_expected_gain(ilvl: int) -> float:
     """Deterministic expected quality gain per catalyst use at `ilvl`."""
-    raw = max(1.0, min(20.0, 30.0 * math.exp(-ilvl / 30.0) - 0.3))
-    n = int(math.floor(raw + 0.5))
-    return 1.2 if n == 1 else float(n)
+    n = _catalyst_base_gain(ilvl)
+    return 1.0 + CATALYST_DOUBLE_GAIN_CHANCE if n == 1 else float(n)
 
 
-def catalyst_factor(quality: float, base_cap: int = 20) -> float:
-    """Exact Craft-of-Exile Omen of Catalysing Exaltation weight multiplier.
-
-    1 + 0.20 per % up to 20% (= 5.0x at 20%),
-    then +0.12 per % above 20% (= 7.4x at 40% on Breach Ring / Breach Essence).
-    """
+def catalyst_factor(quality: float, base_cap: int = CATALYST_BASE_QUALITY) -> float:
+    """Omen of Catalysing Exaltation weight multiplier: 5x at 20% quality, 7.4x at 40% (estimate `catalyst_weight`)."""
     if quality <= 0:
         return 1.0
-    over = quality - base_cap
-    if over > 0:
-        return 1.0 + 0.20 * base_cap + 0.12 * over
-    return 1.0 + 0.20 * quality
+    return 1.0 + CATALYST_RATE * min(quality, base_cap) + CATALYST_RATE_ABOVE * max(quality - base_cap, 0)
 
 
 def catalyst_scaled(value: float, quality: float, has_tag: bool) -> int:
@@ -584,12 +583,49 @@ class Mod:
         if self.desecrated:
             flags.append("[D]" if not self.unrevealed else "[U]")
         t = f"T{self.tier}" if self.tier else ""
-        txt = self.text.replace("#", str(self.value))
+        txt = self.text.replace("#", str(self.value), 1)
         return f"{self.side[0].upper()} {t:>3} {txt} {''.join(flags)}".rstrip()
 
 
+def mod_groups(row: dict[str, Any]) -> frozenset[str]:
+    """The game mod groups of a pool row. "Strength|Dexterity" is one mod in two groups.
+
+    An item never holds two mods that share a group. Rows without a group stand alone.
+    """
+    return frozenset((row.get("group") or row["family"]).split("|"))
+
+
+_RANGE_RE = re.compile(r"\(([+-]?\d+(?:\.\d+)?)[\u2012\u2013\u2014\u2015-]([+-]?\d+(?:\.\d+)?)\)")
+_NUMBER_RE = re.compile(r"[+-]?(?:\d+(?:\.\d+)?|#)")
+
+
+def mod_template(text: str) -> str:
+    """Mod text without its numbers, spacing or signs, so a rolled mod equals the pool row it came from."""
+    s = _NUMBER_RE.sub("#", _RANGE_RE.sub("#", text.lower()))
+    return re.sub(r"[^a-z#%]+", "", s).replace("#to#", "#")
+
+
+def desecrated_row(row: dict[str, Any] | list[Any]) -> dict[str, Any]:
+    """A Desecrated-only mod as a dict. Pool files may write it as
+    `[family, text, lo, hi, item level = 65, weight = hidden, tags, group]`.
+    """
+    if isinstance(row, dict):
+        weight = float(row.get("weight", 0) or 0)
+        return {
+            **row,
+            "ilvl": int(row.get("ilvl", 65)),
+            "weight_known": weight > 0 and bool(row.get("weight_known", weight > 1)),
+            "tags": list(row.get("tags") or ()),
+        }
+    family, text, lo, hi, ilvl, weight, tags, group = [*row, *(65, 0, (), None)[len(row) - 4:]]
+    return {
+        "family": family, "group": group or family, "text": text, "lo": int(lo), "hi": int(hi), "ilvl": int(ilvl),
+        "weight": weight, "weight_known": weight > 1, "tags": list(tags),
+    }
+
+
 class Pool:
-    """Wrapper around a slot mod-pool JSON (e.g. sim/ring_pool.json)."""
+    """Wrapper around a slot mod-pool JSON (e.g. data/ring_pool.json)."""
 
     def __init__(self, raw: dict[str, Any]):
         self.raw = raw
@@ -599,22 +635,31 @@ class Pool:
         self.desecrated: dict[str, dict[str, list[Any]]] = raw.get("desecrated", {})
         self.bases: dict[str, dict[str, Any]] = raw.get("bases", {})
         self._by_family: dict[str, tuple[str, dict[str, Any]]] = {}
+        self._by_text: dict[str, list[tuple[str, dict[str, Any], bool]]] | None = None
         for side_key, side_name in (("prefixes", "prefix"), ("suffixes", "suffix")):
             for fam in raw[side_key]:
                 self._by_family[fam["family"]] = (side_name, fam)
-        # Mods in one game mod group exclude each other even when this pool names them separately
+        self.exclusives: list[tuple[str, str, dict[str, Any]]] = [
+            (lord, side, desecrated_row(row))
+            for lord, sides in self.desecrated.items() for side, rows in sides.items() for row in rows
+        ]
+        self.has_hidden_weights = any(fam.get("weight_known") is False for _, fam in self._by_family.values())
+
+        # Mods that share a game mod group exclude each other even when this pool names them separately
         # (Amulet "+# to Level of all Spell Skills" and "... Minion Skills" are one group).
-        self._group_members: dict[str, set[str]] = {}
-        rows = [fam for key in ("prefixes", "suffixes") for fam in raw[key]]
-        rows += [o for lord in self.desecrated.values() for side in lord.values() for o in side if isinstance(o, dict)]
-        members: dict[str, set[str]] = {}
-        for row in rows:
-            if row.get("group"):
-                members.setdefault(row["group"], set()).add(row["family"])
-        for names in members.values():
-            if len(names) > 1:
-                for name in names:
-                    self._group_members[name] = self._group_members.get(name, set()) | names
+        special = [row for _, _, row in self.exclusives] + list(raw.get("bloodmarks") or ())
+        for essence in self.essences.values():
+            special += [{**essence, "family": fam, "group": group} for fam, group in _essence_outcomes(essence, self._by_family)]
+        self._groups: dict[str, frozenset[str]] = {}
+        self._tags: dict[str, set[str]] = {}
+        for row in [*(fam for _, fam in self._by_family.values()), *special]:
+            name = str(row.get("family", ""))
+            self._groups[name] = self._groups.get(name, frozenset()) | mod_groups({"family": name, **row})
+            self._tags.setdefault(name, set(row.get("tags") or ()))
+        self._rivals = {
+            name: frozenset(other for other, theirs in self._groups.items() if not groups.isdisjoint(theirs))
+            for name, groups in self._groups.items()
+        }
 
     def __getitem__(self, key: str) -> Any:
         return self.raw[key]
@@ -627,46 +672,44 @@ class Pool:
             return self._by_family[name]
         raise KeyError(f"unknown family {name!r}")
 
+    def groups_of(self, family: str) -> frozenset[str]:
+        return self._groups.get(family) or frozenset((family,))
+
+    def needs_two_group_rule(self, family: str, well: bool) -> bool:
+        """Whether a held `family` excludes another mod only because one of them is in two groups.
+
+        Two-group mods come from bones, so a held one-group mod meets them only in the Well of Souls.
+        """
+        mine = self.groups_of(family)
+        rivals = [self._groups[f] for f in self._rivals.get(family, ()) if self._groups[f] != mine]
+        return bool(rivals) and (len(mine) > 1 or (well and any(len(theirs) > 1 for theirs in rivals)))
+
     def excluded_by(self, families: set[str]) -> set[str]:
         """Return `families` plus every family that shares a mod group with one of them."""
-        if not self._group_members:
-            return families
-        return families.union(*(self._group_members.get(f, ()) for f in families))
+        return families.union(*(self._rivals.get(f, ()) for f in families))
 
     def family_tags(self, name: str) -> set[str]:
-        if name in self._by_family:
-            raw_tags = set(self._by_family[name][1].get("tags", []))
-            if "defences" in raw_tags:
-                raw_tags.add("defence")
-            return raw_tags
-        if name.startswith("hyb_"):
-            tags = {"resistance", "chaos"}
-            if "fire" in name:
-                tags.update({"fire", "elemental"})
-            elif "cold" in name:
-                tags.update({"cold", "elemental"})
-            elif "ltng" in name:
-                tags.update({"lightning", "elemental"})
-            return tags
-        desec_tags: dict[str, set[str]] = {
-            "skill_speed": {"speed"},
-            "attack_speed": {"attack", "speed"},
-            "minion_dmg_hit": {"minion", "damage"},
-            "atk_low_life": {"attack", "damage"},
-            "spell_full_es": {"caster", "damage"},
-            "exposure": {"elemental", "fire", "cold", "lightning"},
-            "str_dex": {"attribute"},
-            "str_int": {"attribute"},
-            "dex_int": {"attribute"},
-            "life_on_kill_pct": {"life"},
-            "life_leech_amt": {"life"},
-            "mana_on_kill_pct": {"mana"},
-            "mana_leech_amt": {"mana"},
-            "shock_mag": {"ailment"},
-            "ignite_mag": {"ailment"},
-            "freeze_buildup": {"ailment"},
-        }
-        return set(desec_tags.get(name, ()))
+        tags = set(self._tags.get(name, ()))
+        if "defences" in tags:
+            tags.add("defence")
+        return tags
+
+    def find_text(self, text: str) -> list[tuple[str, dict[str, Any], bool]]:
+        """`(side, row, desecrated)` for every mod of this pool whose text, without numbers, is `text`."""
+        if self._by_text is None:
+            self._by_text = {}
+            rows = [(side, fam, False) for side, fam in self._by_family.values()]
+            rows += [(side, row, True) for _, side, row in self.exclusives]
+            for side, row, desecrated in rows:
+                self._by_text.setdefault(mod_template(row["text"]), []).append((side, row, desecrated))
+        return self._by_text.get(mod_template(text), [])
+
+
+def _essence_outcomes(essence: dict[str, Any], by_family: dict[str, Any]) -> list[tuple[str, str | None]]:
+    """`(family, group)` for every mod an essence can add; its own `groups` win over the pool's."""
+    groups = essence.get("groups") or {}
+    names = essence.get("outcomes") or [essence["family"]]
+    return [(n, groups.get(n) or (by_family[n][1].get("group") if n in by_family else None)) for n in names]
 
 
 class Item:
@@ -727,6 +770,13 @@ class Item:
     def excluded_families(self) -> set[str]:
         """Families this item cannot gain: the ones it has and their mod-group siblings."""
         return self.pool.excluded_by(self.families())
+
+    def estimates(self, well: bool = False) -> set[str]:
+        """Estimates that decide which mods this item can gain, by an Exalt or (`well`) by a bone."""
+        out = {"hidden_weights"} if self.pool.has_hidden_weights else set()
+        if any(self.pool.needs_two_group_rule(m.family, well) for m in self.mods):
+            out.add("two_groups")
+        return out
 
     def nmods(self) -> int:
         return len(self.mods)
@@ -882,69 +932,40 @@ class Item:
         side: str,
         poolname: str | None = None,
         include_normal: bool | None = None,
-        lich_weight: float = DEFAULT_LICH_WEIGHT,
+        lich_weight: float = HIDDEN_WEIGHT,
         min_ilvl: int = 0,
         family_exemption: bool = True,
         blocked_families: set[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Build candidate reveal entries for Well of Souls on `side`.
+        """Every mod the Well of Souls could offer on `side`; `well.Well` turns them into odds.
 
-        - With a faction omen (`poolname` in ulaman/amanamu/kurgal):
-          draws from that faction's exclusive pool (matches PoE 2 1.0
-          "next Desecration will reveal <Faction> modifiers").
-        - Without a faction omen (`poolname is None`):
-          by default (`include_normal=True`) combines the normal pool of `side`
-          (at real weights + `min_ilvl`) with Lich mods (at `lich_weight`).
-          Pass `include_normal=False` to restrict strictly to Lich mods.
+        Desecrated-only mods (of one Lord when `poolname` is "ulaman", "amanamu" or "kurgal") have
+        `is_lich` set. Hidden weights become `lich_weight`, so those weights only compare such mods
+        with each other. `include_normal` adds the ordinary mods, by default when no Lord is given.
         """
         have = self.families()
         if blocked_families:
             have = have | set(blocked_families)
         have = self.pool.excluded_by(have)
-        entries: list[dict[str, Any]] = []
         if include_normal is None:
             include_normal = poolname is None
-
-        if poolname:
-            raw_lich = list(self.pool.desecrated.get(poolname, {}).get(side, []))
-        else:
-            raw_lich = [
-                o for p in self.pool.desecrated.values() for o in p.get(side, [])
-            ]
-
-        for o in raw_lich:
-            if isinstance(o, dict):
-                fam = str(o["family"])
-                group = o.get("group") or fam
-                text = str(o["text"])
-                lo, hi = int(o["lo"]), int(o["hi"])
-                entry_ilvl = int(o.get("ilvl", 65))
-                raw_w = float(o.get("weight", 0) or 0)
-                w_known = bool(o.get("weight_known", raw_w > 1))
-                entry_w = raw_w if (w_known and raw_w > 0) else float(lich_weight)
-                entry_tags = list(o.get("tags") or self.pool.family_tags(fam))
-            else:
-                fam, text, lo, hi = o[0], o[1], o[2], o[3]
-                group = fam
-                entry_ilvl = int(o[4]) if len(o) > 4 else 65
-                raw_w = float(o[5]) if len(o) > 5 else 0.0
-                entry_w = raw_w if raw_w > 1 else float(lich_weight)
-                entry_tags = list(o[6]) if len(o) > 6 else list(self.pool.family_tags(fam))
-            if fam in have or entry_ilvl > self.ilvl:
-                continue
-            entries.append({
-                "family": fam,
-                "group": group,
+        entries: list[dict[str, Any]] = [
+            {
+                "family": row["family"],
+                "group": row.get("group") or row["family"],
                 "side": side,
                 "tier": 0,
-                "ilvl": entry_ilvl,
-                "lo": lo,
-                "hi": hi,
-                "text": text,
-                "tags": entry_tags,
-                "weight": entry_w,
+                "ilvl": row["ilvl"],
+                "lo": row["lo"],
+                "hi": row["hi"],
+                "text": row["text"],
+                "tags": row["tags"],
+                "weight": float(row["weight"] if row["weight_known"] else lich_weight),
                 "is_lich": True,
-            })
+            }
+            for lord, row_side, row in self.pool.exclusives
+            if row_side == side and poolname in (None, lord) and row["family"] not in have and row["ilvl"] <= self.ilvl
+        ]
 
         if include_normal:
             for fam_dict, t, w in self.candidates(

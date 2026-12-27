@@ -6,6 +6,7 @@ import warnings
 from dataclasses import dataclass
 from typing import Any
 
+from .estimates import PriceList
 from .model import (
     CURRENCY_MIN_ILVL,
     Item,
@@ -234,92 +235,8 @@ def exact_double_exalt_hit_prob(
     return max(0.0, min(1.0, p_hit1 + p_hit2_total))
 
 
-def exact_desecrate_hit_prob(
-    entries: list[dict[str, Any]],
-    is_hit_fn: Any,
-    k: int = 3,
-    echoes: int = 0,
-) -> float:
-    """Exact probability of seeing >= 1 hit in `k` distinct-family weighted draws
-    without replacement, plus `echoes` full Abyssal Echoes rerolls.
-
-    Because PoE 2 draws 3 modifiers from distinct mod groups sequentially without replacement
-    (removing the whole group, i.e. every tier, after each draw), we aggregate by group
-    and compute P(miss all k draws) = sum over ordered k-tuples of distinct miss
-    families — exact, zero Monte Carlo noise!
-    """
-    fam_total: dict[str, float] = {}
-    fam_hit: dict[str, float] = {}
-    for e in entries:
-        fam = e.get("group") or e["family"]
-        w = float(e["weight"])
-        if w <= 0:
-            continue
-        fam_total[fam] = fam_total.get(fam, 0.0) + w
-        if is_hit_fn(e):
-            fam_hit[fam] = fam_hit.get(fam, 0.0) + w
-
-    total_w = sum(fam_total.values())
-    if total_w <= 0 or sum(fam_hit.values()) <= 0.0:
-        return 0.0
-
-    fams = list(fam_total.keys())
-    n_fams = len(fams)
-    draws = min(k, n_fams)
-
-    # Exact P(no hit in `draws` sequential draws without family replacement)
-    # A draw from family f misses iff we pick a non-hit tier of f: weight = fam_total[f] - fam_hit[f].
-    # After picking family f, its ENTIRE family weight fam_total[f] is removed from the denominator.
-    miss_w = [fam_total[f] - fam_hit.get(f, 0.0) for f in fams]
-    tot_w = [fam_total[f] for f in fams]
-
-    # Fast exact computation for k <= 3 (n_fams is typically 4..20 on a ring side)
-    if draws == 1:
-        p_miss = sum(miss_w) / total_w
-    elif draws == 2:
-        p_miss = 0.0
-        for i in range(n_fams):
-            if miss_w[i] <= 0:
-                continue
-            rem1 = total_w - tot_w[i]
-            if rem1 <= 0:
-                continue
-            p1 = miss_w[i] / total_w
-            sum_j = sum(miss_w[j] for j in range(n_fams) if j != i)
-            p_miss += p1 * (sum_j / rem1)
-    else:
-        # draws == 3: O(n^2) using precomputed sum of miss weights!
-        sum_miss_all = sum(miss_w)
-        p_miss = 0.0
-        for i in range(n_fams):
-            if miss_w[i] <= 0:
-                continue
-            rem1 = total_w - tot_w[i]
-            if rem1 <= 0:
-                continue
-            p1 = miss_w[i] / total_w
-            for j in range(n_fams):
-                if j == i or miss_w[j] <= 0:
-                    continue
-                rem2 = rem1 - tot_w[j]
-                if rem2 <= 0:
-                    continue
-                p2 = miss_w[j] / rem1
-                sum_k = sum_miss_all - miss_w[i] - miss_w[j]
-                if sum_k > 0:
-                    p_miss += p1 * p2 * (sum_k / rem2)
-
-    p_hit_one = max(0.0, min(1.0, 1.0 - p_miss))
-    if p_hit_one < 1e-12:
-        return 0.0
-    p_final = 1.0 - (1.0 - p_hit_one) ** (1 + echoes)
-    return 0.0 if p_final < 1e-12 else p_final
-
-
-def _catalyst_fill_cost(item: Item, cat_name: str, prices: dict[str, float], target_q: int | None = None) -> float:
-    q_cap = target_q if target_q is not None else item.max_quality
-    uses = math.ceil(q_cap / catalyst_expected_gain(item.ilvl))
-    return uses * float(prices.get(cat_name, 10.0))
+def _catalyst_fill_cost(item: Item, cat_name: str, price: PriceList) -> float:
+    return math.ceil(item.max_quality / catalyst_expected_gain(item.ilvl)) * price(cat_name)
 
 
 def compute_block_summary(
@@ -371,13 +288,6 @@ _ABYSSAL_LORD_OMENS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("amanamu", ("Omen of the Liege", "Omen of Liege Necromancy")),
     ("kurgal", ("Omen of the Blackblooded", "Omen of Blackblooded Necromancy")),
 )
-
-
-def _lookup_price(prices: dict[str, float], names: tuple[str, ...], default: float) -> float:
-    for nm in names:
-        if nm in prices:
-            return float(prices[nm])
-    return float(default)
 
 
 def _best_tier(fam: dict[str, Any]) -> list[Any]:

@@ -8,8 +8,10 @@ import os
 import random
 import sys
 from collections import Counter
+from typing import Any
 
 from .coe2 import Coe2Database, fetch_coe2_data, load_coe2_file
+from .estimates import divine_price, explain
 from .exact import (
     compare_next_actions,
     compute_block_summary,
@@ -33,6 +35,17 @@ def _ensure_utf8() -> None:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
+
+
+def _print_estimates(*results: dict[str, Any]) -> None:
+    """Explain every estimate behind the printed numbers, once each."""
+    keys = {k for r in results for k in r.get("estimates", ())}
+    for line in explain(keys, {m for r in results for m in r.get("missing_prices", ())}):
+        print(line)
+
+
+def _basis(row: dict[str, Any]) -> str:
+    return "estimate" if row["estimates"] else "mod data"
 
 
 def cmd_run(args: argparse.Namespace) -> None:
@@ -70,6 +83,7 @@ def cmd_compare(args: argparse.Namespace) -> None:
             f" {fmt(r['patient'], div):>9} {fmt(r['ev_patient'], div):>10} {r['p_profit_patient']:>5.0%}"
             f"  {fmt(bf[0], div)}/{fmt(bf[1], div)} | {fmt(bp[0], div)}/{fmt(bp[1], div)}"
         )
+    _print_estimates(*out)
     if args.json:
         cleaned = []
         for r in out:
@@ -92,7 +106,7 @@ def cmd_trace(args: argparse.Namespace) -> None:
     prices = load_prices(PKG_ROOT, recipe, args.prices)
     rng = random.Random(args.seed) if args.seed is not None else random.Random()
     cr = Crafter(recipe, pool, valuer, prices, rng=rng)
-    div = prices.get("Divine Orb", 120.0)
+    div = divine_price(prices)
     for i in range(args.n):
         it = cr.craft()
         print(f"--- Item #{i + 1} (exit: {it.exit_reason}) ---")
@@ -100,13 +114,14 @@ def cmd_trace(args: argparse.Namespace) -> None:
         print("  steps:", ", ".join(f"{op}{'' if ok is True else '(' + str(ok) + ')'}" for op, ok in it.log))
         fl, pa, rule = valuer.value(it)
         print(f"  -> {rule}: floor {fmt(fl, div)} (net {fmt(fl - it.cost, div)}), patient {fmt(pa, div)} (net {fmt(pa - it.cost, div)})\n")
+    _print_estimates({"estimates": cr.estimates, "missing_prices": cr.price_list.missing})
 
 
 def cmd_odds(args: argparse.Namespace) -> None:
     dirs = [os.getcwd(), PKG_ROOT]
     pool = Pool(load_json(resolve_path(args.pool, dirs)))
     prices = load_prices(PKG_ROOT, {}, args.prices)
-    div = prices.get("Divine Orb", 120.0)
+    div = divine_price(prices)
     if args.file:
         with open(args.file, encoding="utf-8") as f:
             raw_text = f.read()
@@ -147,7 +162,7 @@ def cmd_odds(args: argparse.Namespace) -> None:
     )
     if blocked:
         hdr += f" {'blk%':>7}"
-    print(hdr)
+    print(hdr + "  basis")
     for r in rows[:args.top]:
         p = r["prob"]
         ci_str = f"{r['tries_63']}/{r['tries_80']}/{r['tries_90']}"
@@ -158,7 +173,8 @@ def cmd_odds(args: argparse.Namespace) -> None:
         )
         if blocked:
             line += f" {r.get('gain_pct', 0.0):>+6.1f}%"
-        print(line)
+        print(f"{line}  {_basis(r)}")
+    _print_estimates(*rows[:args.top])
 
 
 def cmd_sweetspot(args: argparse.Namespace) -> None:
@@ -224,6 +240,7 @@ def cmd_sweetspot(args: argparse.Namespace) -> None:
             )
             tries_s = f"{bp['expected_tries']:.1f}" if bp["expected_tries"] is not None else "-"
             print(f"    {bp['ilvl']:>4} {bp['hit_prob']:>7.2%} {tries_s:>7} {wt_s:>16}  {dil_s}")
+    _print_estimates(res)
 
 
 def cmd_solve(args: argparse.Namespace) -> None:
@@ -248,7 +265,8 @@ def cmd_solve(args: argparse.Namespace) -> None:
             f"  Recovery: {', '.join(parts)}"
             f" (effective restart cost {fmt(res['effective_restart_cost_ex'], div)})"
         )
-    print(f"  Exact optimal expected cost V*:  {fmt(res['expected_cost_ex'], div)}")
+    label = "Optimal expected cost V* (estimate):" if res["estimates"] or res["missing_prices"] else "Exact optimal expected cost V*:"
+    print(f"  {label}  {fmt(res['expected_cost_ex'], div)}")
     print(
         f"  Rollout cost distribution (n={args.rollouts}):"
         f"  p10 {fmt(res['mc_p10_ex'], div)}  |  median {fmt(res['mc_p50_ex'], div)}"
@@ -260,12 +278,13 @@ def cmd_solve(args: argparse.Namespace) -> None:
         verdict = "CRAFT WINS" if diff > 0 else "BUY FROM TRADE"
         print(f"  Craft vs. Buy ({fmt(buy, div)}): {verdict} by {fmt(abs(diff), div)}")
     print("\n  Optimal policy (reachable states):")
-    print(f"  {'state':<48} {'optimal move':<46} {'P(prog)':>8} {'rem V*':>10}")
+    print(f"  {'state':<48} {'optimal move':<46} {'P(prog)':>8} {'rem V*':>10}  basis")
     for row in res["policy"][:args.max_states]:
         print(
             f"  {row['state'][:48]:<48} {row['action'][:46]:<46}"
-            f" {row['p_progress']:>7.1%} {fmt(row['expected_remaining_ex'], div):>10}"
+            f" {row['p_progress']:>7.1%} {fmt(row['expected_remaining_ex'], div):>10}  {_basis(row)}"
         )
+    _print_estimates(res)
 
 
 def cmd_sensitivity(args: argparse.Namespace) -> None:
@@ -285,6 +304,7 @@ def cmd_sensitivity(args: argparse.Namespace) -> None:
             f" {fmt(r['ev_floor'], div):>10} {fmt(r['ev_patient'], div):>10}"
             f" {fmt(bf[0], div):>13} {fmt(bf[1], div):>14} {bf[3]:>10.0%}"
         )
+    _print_estimates(*rows)
 
 
 def cmd_value(args: argparse.Namespace) -> None:
@@ -292,7 +312,7 @@ def cmd_value(args: argparse.Namespace) -> None:
     pool = Pool(load_json(resolve_path(args.pool, dirs)))
     valuer = Valuer(load_json(resolve_path(args.values, dirs)))
     prices = load_prices(PKG_ROOT, {}, args.prices)
-    div = prices.get("Divine Orb", 120.0)
+    div = divine_price(prices)
     it = parse_item_text(args.text, pool, default_base=args.base, default_ilvl=args.ilvl)
     fl, pa, rule = valuer.value(it)
     print(it)
@@ -395,6 +415,7 @@ def cmd_stops(args: argparse.Namespace) -> None:
             f" | {fmt(g['stop_floor'], div):>9} {fmt(g['continue_floor'], div):>9} {g['verdict_floor']:<11}"
             f" | {fmt(g['stop_patient'], div):>9} {fmt(g['continue_patient'], div):>9} {g['verdict_patient']:<11}"
         )
+    _print_estimates(res)
 
 
 def main(argv: list[str] | None = None) -> None:

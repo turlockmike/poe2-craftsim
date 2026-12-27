@@ -202,5 +202,9 @@ def find_ilvl_sweetspot(
         "gain_vs_ilvl82_pct": gain_vs_82_pct,
         "gain_vs_ilvl84_pct": gain_vs_84_pct,
         "dilution_traps": dilution_traps,
+        "estimates": sorted(
+            ({"hidden_weights"} if pool.has_hidden_weights else set())
+            | ({"side_split" if side_split else "side_by_weight"} if eval_side is None else set())
+        ),
         "breakpoints": breakpoints,
     }

@@ -27,6 +27,7 @@ import os
 import random
 from typing import Any
 
+from .estimates import divine_price
 from .model import Pool, Valuer, effective_bailout_value, load_json
 from .ops import Crafter
 from .sim import load_prices, resolve_path
@@ -321,7 +322,7 @@ def analyze_funnel_stops(
     pool = Pool(load_json(resolve_path(recipe.get("pool", "data/ring_pool.json"), dirs)))
     valuer = Valuer(load_json(resolve_path(recipe.get("values", "data/values_attack_ring_day3.json"), dirs)))
     prices = load_prices(root_dir, recipe, prices_override_path)
-    div = prices.get("Divine Orb", 120.0)
+    div = divine_price(prices)
     rng = random.Random(seed)
     cr = Crafter(recipe, pool, valuer, prices, rng=rng)
     use_recycle = bool(recipe.get("recycle_3_to_1", False)) if recycle_3_to_1 is None else bool(recycle_3_to_1)
@@ -421,4 +422,6 @@ def analyze_funnel_stops(
         "n": n,
         "div_ex": div,
         "gates": rows,
+        "estimates": sorted(cr.estimates),
+        "missing_prices": sorted(cr.price_list.missing),
     }

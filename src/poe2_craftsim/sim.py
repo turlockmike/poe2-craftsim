@@ -7,6 +7,7 @@ import statistics
 from collections import Counter
 from typing import Any
 
+from .estimates import divine_price, explain
 from .model import Pool, Valuer, effective_bailout_value, load_json
 from .ops import Crafter
 
@@ -79,7 +80,7 @@ def simulate(
     prices = load_prices(root_dir, recipe, prices_override_path)
     if price_overrides:
         prices.update(price_overrides)
-    div = prices.get("Divine Orb", 120.0)
+    div = divine_price(prices)
     rng = random.Random(seed) if seed is not None else random.Random()
 
     use_recycle = bool(recipe.get("recycle_3_to_1", False)) if recycle_3_to_1 is None else bool(recycle_3_to_1)
@@ -188,6 +189,8 @@ def simulate(
         effective_bailout_ex=base_recovery,
         recovery_rate_floor=(recovered_floor_cnt / n) if n > 0 else 0.0,
         recovery_rate_patient=(recovered_patient_cnt / n) if n > 0 else 0.0,
+        estimates=sorted(cr.estimates),
+        missing_prices=sorted(cr.price_list.missing),
     )
 
     if batch > 1:
@@ -252,6 +255,8 @@ def print_result(res: dict[str, Any]) -> None:
         print(
             f"    {c / tot:6.1%}  {rule:<62} floor {fmt(fl, div):>9} ({rf:3.0%})  patient {fmt(pa, div):>9} ({rp:3.0%})"
         )
+    for line in explain(res["estimates"], res["missing_prices"]):
+        print(line)
 
 
 def run_sensitivity(

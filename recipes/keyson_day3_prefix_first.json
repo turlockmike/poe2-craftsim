@@ -34,7 +34,6 @@
    "op": "desecrate",
    "bone": "Preserved Collarbone",
    "side": "prefix",
-   "include_normal": true,
    "prefer": [
     {"family": "phys_att", "max_tier": 2},
     {"family": "cold_att", "max_tier": 2},
