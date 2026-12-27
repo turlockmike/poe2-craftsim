@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import random
 from collections import deque
+from operator import itemgetter, mul
 from typing import Any
 
 from .model import (
@@ -44,28 +45,34 @@ def _dist_to_transitions(
     state: MdpState,
     targets: list[TargetMod],
     new_rarity: int,
+    match_memo: dict[tuple[str, str, int], int],
 ) -> Transitions:
-    """Turn "which mod gets added" odds into "which state comes next" odds."""
+    """Turn "which mod gets added" odds into "which state comes next" odds.
+
+    `match_memo` remembers, for one list of targets, which targets each `(side, family, tier)` satisfies.
+    """
     _, hit_mask, jp, js, ds = state
-    agg: dict[MdpState, float] = {}
+    agg: dict[int | str, float] = {}
     for d in dist:
-        matched_i = None
-        for i, tm in enumerate(targets):
-            if not (hit_mask & (1 << i)) and tm.side == d["side"] and tm.matches(d["family"], d["tier"]):
-                matched_i = i
-                break
-        if matched_i is not None:
-            nxt = (new_rarity, hit_mask | (1 << matched_i), jp, js, ds)
-        else:
-            nxt = (
-                new_rarity,
-                hit_mask,
-                jp + (1 if d["side"] == "prefix" else 0),
-                js + (1 if d["side"] == "suffix" else 0),
-                ds,
-            )
-        agg[nxt] = agg.get(nxt, 0.0) + d["prob"]
-    return list(agg.items())
+        side = d["side"]
+        key = (side, d["family"], d["tier"])
+        matches = match_memo.get(key)
+        if matches is None:
+            matches = sum(1 << i for i, tm in enumerate(targets) if tm.side == side and tm.matches(d["family"], d["tier"]))
+            match_memo[key] = matches
+        needed = matches & ~hit_mask
+        # The first unfilled target takes the mod (its lowest set bit); otherwise it is junk on its side.
+        outcome = (needed & -needed) if needed else side
+        agg[outcome] = agg.get(outcome, 0.0) + d["prob"]
+    return [
+        (
+            (new_rarity, hit_mask, jp + (outcome == "prefix"), js + (outcome == "suffix"), ds)
+            if isinstance(outcome, str)
+            else (new_rarity, hit_mask | outcome, jp, js, ds),
+            prob,
+        )
+        for outcome, prob in agg.items()
+    ]
 
 
 def _value_iteration_checked(
@@ -74,30 +81,43 @@ def _value_iteration_checked(
     goal_mask: int,
 ) -> tuple[dict[MdpState, float], dict[MdpState, Action], bool]:
     """Return `(V, policy, converged)` via Bellman value iteration."""
-    V: dict[MdpState, float] = {st: (0.0 if st[1] == goal_mask else INF) for st in states}
+    # Values live in a flat list, with one extra INF slot that stands for every unknown state.
+    index = {st: i for i, st in enumerate(states)}
+    unknown = len(states)
+    values = [0.0 if st[1] == goal_mask else INF for st in states] + [INF]
+    plan = []
+    for i, st in enumerate(states):
+        if st[1] == goal_mask:
+            continue
+        rows = []
+        for act in transitions[st]:
+            _name, cost, trans = act
+            # A repeated last index makes itemgetter return a tuple even for a single outcome;
+            # map() stops at the shorter list of probabilities, so the repeat is never read.
+            targets = [index.get(nxt, unknown) for nxt, _p in trans]
+            rows.append((cost, [p for _nxt, p in trans], itemgetter(*targets, targets[-1]), act))
+        plan.append((i, st, rows))
+
     policy: dict[MdpState, Action] = {}
     converged = False
     for _ in range(400):
         max_delta = 0.0
-        for st in states:
-            if st[1] == goal_mask:
-                continue
+        for i, st, rows in plan:
             best_v = INF
             best_act = None
-            for act in transitions[st]:
-                _name, cost, trans = act
-                val = cost + sum(p * V.get(nxt, INF) for nxt, p in trans)
+            for cost, probs, next_values, act in rows:
+                val = cost + sum(map(mul, probs, next_values(values)))
                 if val < best_v:
                     best_v = val
                     best_act = act
             if best_act is not None and best_v < INF:
-                max_delta = max(max_delta, abs(best_v - V[st]))
-                V[st] = best_v
+                max_delta = max(max_delta, abs(best_v - values[i]))
+                values[i] = best_v
                 policy[st] = best_act
         if max_delta < 1e-4:
             converged = True
             break
-    return V, policy, converged
+    return dict(zip(states, values, strict=False)), policy, converged
 
 
 def _value_iteration(
@@ -347,6 +367,18 @@ def solve_mdp(
     # Precompute transitions for every non-goal state
     transitions: dict[MdpState, list[tuple[str, float, list[tuple[MdpState, float]]]]] = {}
 
+    # Which mod is desecrated never changes what an Exalt can add, so states that differ only
+    # in `desec_state` share one distribution.
+    dist_memo: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    match_memo: dict[tuple[str, str, int], int] = {}
+
+    def _add_dist(rep: Item, state: MdpState, side: str | None, grade: str, tag: str | None = None) -> list[dict[str, Any]]:
+        key = (*state[:4], side, grade, tag)
+        if key not in dist_memo:
+            quality = float(rep.max_quality) if tag else 0.0
+            dist_memo[key] = exact_add_distribution(rep, side=side, grade=grade, bias_tag=tag, quality=quality)
+        return dist_memo[key]
+
     for st in states:
         rarity_int, hit_mask, jp, js, ds = st
         if hit_mask == goal_mask:
@@ -391,18 +423,18 @@ def solve_mdp(
                 for grade, name in (("normal", "Orb of Augmentation"), ("greater_magic", "Greater Orb of Augmentation")):
                     dist = exact_add_distribution(rep, side=None, grade=grade)
                     if dist:
-                        actions.append((name, float(prices.get(name, 1.0)), _dist_to_transitions(dist, st, targets, 1)))
+                        actions.append((name, float(prices.get(name, 1.0)), _dist_to_transitions(dist, st, targets, 1, match_memo)))
                 if "Perfect Orb of Augmentation" in prices:
                     dist = exact_add_distribution(rep, side=None, grade="perfect_magic")
                     if dist:
-                        actions.append(("Perfect Orb of Augmentation", float(prices["Perfect Orb of Augmentation"]), _dist_to_transitions(dist, st, targets, 1)))
+                        actions.append(("Perfect Orb of Augmentation", float(prices["Perfect Orb of Augmentation"]), _dist_to_transitions(dist, st, targets, 1, match_memo)))
             # 2. Regal -> Rare
             for grade, name in (("normal", "Regal Orb"), ("perfect", "Perfect Regal Orb")):
                 rep_r = rep.clone()
                 rep_r.rarity = "rare"
                 dist = exact_add_distribution(rep_r, side=None, grade=grade)
                 if dist:
-                    actions.append((name, float(prices.get(name, 1.2)), _dist_to_transitions(dist, st, targets, 2)))
+                    actions.append((name, float(prices.get(name, 1.2)), _dist_to_transitions(dist, st, targets, 2, match_memo)))
             # 3. Greater Essences (Magic -> Rare deterministic target hit)
             for ename in allow_essences:
                 e = pool.essences.get(ename)
@@ -463,9 +495,9 @@ def solve_mdp(
                             omen_cost = float(prices.get(oname, 5.0))
                             s_lbl = f" + {'Sinistral' if s == 'prefix' else 'Dextral'}"
 
-                        dist = exact_add_distribution(rep, side=s, grade=grade)
+                        dist = _add_dist(rep, st, s, grade)
                         if dist:
-                            actions.append((f"{orb_name}{s_lbl}", orb_cost + omen_cost, _dist_to_transitions(dist, st, targets, 2)))
+                            actions.append((f"{orb_name}{s_lbl}", orb_cost + omen_cost, _dist_to_transitions(dist, st, targets, 2, match_memo)))
 
                         if allow_catalysts and rel_tags:
                             cat_omen_cost = float(prices.get("Omen of Catalysing Exaltation", 16.0))
@@ -473,14 +505,12 @@ def solve_mdp(
                                 if tag not in rel_tags:
                                     continue
                                 cat_cost = _catalyst_fill_cost(rep, cat_name, prices)
-                                dist_c = exact_add_distribution(
-                                    rep, side=s, grade=grade, bias_tag=tag, quality=float(rep.max_quality)
-                                )
+                                dist_c = _add_dist(rep, st, s, grade, tag)
                                 if dist_c:
                                     actions.append((
                                         f"{cat_name} + Catalysing + {orb_name}{s_lbl}",
                                         orb_cost + omen_cost + cat_omen_cost + cat_cost,
-                                        _dist_to_transitions(dist_c, st, targets, 2),
+                                        _dist_to_transitions(dist_c, st, targets, 2, match_memo),
                                     ))
 
             # 2. Desecration (if not yet desecrated and an open needed slot exists)
@@ -509,16 +539,17 @@ def solve_mdp(
                     def _hit_any(e: dict[str, Any], needed: list[tuple[int, TargetMod]] = needed_targets) -> bool:
                         return any(tm.matches(e["family"], e["tier"]) for _, tm in needed)
 
+                    # Weights for splitting p_hit among the needed targets on this side
+                    per_t = []
+                    for i, tm in needed_targets:
+                        pi = exact_desecrate_hit_prob(entries, lambda e, tm=tm: tm.matches(e["family"], e["tier"]), k=3, echoes=0)
+                        per_t.append((i, max(1e-9, pi)))
+                    sum_pi = sum(w for _, w in per_t)
+
                     for echoes in (0, 1):
                         p_hit = exact_desecrate_hit_prob(entries, _hit_any, k=3, echoes=echoes)
                         if p_hit <= 0:
                             continue
-                        # Split p_hit proportionally among needed targets on this side
-                        per_t = []
-                        for i, tm in needed_targets:
-                            pi = exact_desecrate_hit_prob(entries, lambda e, tm=tm: tm.matches(e["family"], e["tier"]), k=3, echoes=0)
-                            per_t.append((i, max(1e-9, pi)))
-                        sum_pi = sum(w for _, w in per_t)
                         trans: list[tuple[MdpState, float]] = []
                         for i, w in per_t:
                             trans.append(((2, hit_mask | (1 << i), jp, js, 2), p_hit * (w / sum_pi)))

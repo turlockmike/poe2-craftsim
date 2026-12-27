@@ -447,7 +447,7 @@ class RecoveryEngineTests(RingPoolTestCase):
         with redirect_stdout(buf):
             cli_main([
                 "solve",
-                os.path.join(ROOT, "targets", "attack_ring_day3.json"),
+                os.path.join(ROOT, "targets", "mf_gold_ring_single.json"),
                 "--rollouts", "500",
                 "--seed", "42",
                 "--recycle-3-to-1",

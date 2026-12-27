@@ -5,6 +5,8 @@ import json
 import math
 import random
 import re
+from functools import lru_cache
+from types import CodeType
 from typing import Any
 
 # Verified PoE 2 1.0 / 1.0.1 Minimum Modifier Level gates (poe2db / Craft of Exile 2).
@@ -752,29 +754,23 @@ class Item:
         if blocked_families:
             have = have | set(blocked_families)
         have_tags = self.mod_tags() if homogenise else None
+        ilvl = self.ilvl
         for fam in self.pool[side + "es"]:
             if fam["family"] in have:
                 continue
-            fam_tags = set(fam.get("tags", []))
-            if have_tags is not None and not (fam_tags & have_tags):
+            fam_tags = fam.get("tags", ())
+            if have_tags is not None and have_tags.isdisjoint(fam_tags):
                 continue
-            rollable_tiers = [t for t in fam["tiers"] if t[1] <= self.ilvl and t[4] > 0]
-            if not rollable_tiers:
-                continue
-            if min_ilvl > 0:
-                high = [t for t in rollable_tiers if t[1] >= min_ilvl]
-                if high:
-                    chosen_tiers = high
-                elif family_exemption:
-                    chosen_tiers = [max(rollable_tiers, key=lambda t: t[1])]
-                else:
+            tiers = [t for t in fam["tiers"] if min_ilvl <= t[1] <= ilvl and t[4] > 0]
+            if not tiers:
+                # Family Retention: the highest tier the item can roll stays in the pool.
+                below = [t for t in fam["tiers"] if t[1] <= ilvl and t[4] > 0] if family_exemption else []
+                if not below:
                     continue
-            else:
-                chosen_tiers = rollable_tiers
+                tiers = [max(below, key=lambda t: t[1])]
 
             mult = bias_factor if (bias_tag and bias_tag in fam_tags) else 1.0
-            for t in chosen_tiers:
-                out.append((fam, t, float(t[4]) * mult))
+            out += [(fam, t, float(t[4]) * mult) for t in tiers]
         return out
 
     def roll_candidates(
@@ -1099,9 +1095,15 @@ class Item:
         return head + ("\n  " + mods_str if mods_str else "\n  (no mods)")
 
 
+@lru_cache(maxsize=1024)
+def _compile_expr(expr: str) -> CodeType:
+    # eval() strips leading blanks from a string but compile() does not.
+    return compile(expr.lstrip(" \t"), "<string>", "eval")
+
+
 def evaluate_expr(expr: str, feats: dict[str, Any]) -> bool:
     try:
-        return bool(eval(expr, {"__builtins__": {}}, dict(feats)))
+        return bool(eval(_compile_expr(expr), {"__builtins__": {}}, dict(feats)))
     except Exception as e:
         raise SystemExit(f"bad expression {expr!r}: {e}") from e
 
