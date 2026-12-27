@@ -242,6 +242,9 @@ class ItemParsingTests(RingPoolTestCase):
         self.assertEqual([(m.family, m.crafted) for m in it.mods], [("breach_max_quality", True), ("armour_break_heavy_stun", False)])
         self.assertIn("bloodmark", it.mods[1].tags)
         self.assertEqual(it.unread, ["+3 to Nonsense"])
+        header = "Quality (Attack Modifiers): +20% (augmented)\nRequires Level 60\nItem Level: 80\nSockets: 1\n"
+        it = parse_item_text(header + "+34% to Fire Resistance", self.pool)
+        self.assertEqual((it.ilvl, it.quality, it.families(), it.unread), (80, 20, {"fire_res"}, []))
 
 
 if __name__ == "__main__":

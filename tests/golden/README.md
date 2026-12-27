@@ -72,6 +72,7 @@ With `"legal": false` the currency cannot be used on the item and must change no
 
 The catalyst multiplier is Craft of Exile 2's published formula, the same source this library uses. Those
 three cases check the arithmetic around it; they are not separate proof of the multiplier.
+The two-group cases in v2 rest on a rule that is likely rather than proven; their `source` gives the evidence.
 
 ## Left out on purpose
 

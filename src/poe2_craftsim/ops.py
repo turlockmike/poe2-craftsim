@@ -306,6 +306,7 @@ class Crafter:
                 bias = max(1.0, float(self.recipe["cat_exalt_bias"]) * (it.quality / 20.0))
             else:
                 bias = catalyst_factor(it.quality)
+                self.estimates.add("catalyst_weight")
 
         homog = bool(st.get("homogenise", False))
         if homog:
@@ -708,7 +709,11 @@ class Crafter:
             if it.quality >= target_q - 1e-9:
                 break
             self.pay(it, name, required=True)
-            gain = float(per_override) if per_override is not None else float(catalyst_gain(it.ilvl, self.rng))
+            if per_override is None:
+                self.estimates.add("catalyst_gain")
+                gain = float(catalyst_gain(it.ilvl, self.rng))
+            else:
+                gain = float(per_override)
             it.quality = min(float(it.max_quality), it.quality + gain)
             applied = True
         return applied
@@ -1012,8 +1017,7 @@ class Crafter:
                 it.remove(mark)
                 if not elig_bms:
                     continue
-                weights = [b.get("weight") or HIDDEN_WEIGHT for b in elig_bms]
-                picked = self._r().choices(elig_bms, weights=weights, k=1)[0]
+                picked = self._pick_bloodmark(elig_bms)
                 lo, hi = int(picked.get("lo", 1)), int(picked.get("hi", 1))
                 val = self._r().randint(min(lo, hi), max(lo, hi))
                 bm_tags = list(dict.fromkeys(["bloodmark", *(picked.get("tags") or ())]))
@@ -1043,6 +1047,11 @@ class Crafter:
             rolled.fractured = True
             revealed_any = True
         return revealed_any
+
+    def _pick_bloodmark(self, options: list[dict[str, Any]]) -> dict[str, Any]:
+        if len(options) > 1 and any((b.get("weight") or 0) <= 1 for b in options):  # 1 is a placeholder
+            self.estimates.add("hidden_weights")
+        return self._r().choices(options, weights=[b.get("weight") or HIDDEN_WEIGHT for b in options])[0]
 
     def op_bloodvial(self, it: Item, st: dict[str, Any]) -> bool:
         """PoE 2 1.0.1 Bloodvial (`Bloodvial of Eldra / Rithva / Sevira / Komaki`, `Bloodstone of Sevira`).
@@ -1124,8 +1133,7 @@ class Crafter:
                 unrevealed=True,
             ))
             return True
-        weights = [b.get("weight") or HIDDEN_WEIGHT for b in elig_bms]
-        picked = self._r().choices(elig_bms, weights=weights, k=1)[0]
+        picked = self._pick_bloodmark(elig_bms)
         lo, hi = int(picked.get("lo", 1)), int(picked.get("hi", 1))
         val = self._r().randint(min(lo, hi), max(lo, hi))
         bm_tags = list(dict.fromkeys(["bloodmark", *(picked.get("tags") or ())]))

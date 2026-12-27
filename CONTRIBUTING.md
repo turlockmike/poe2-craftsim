@@ -26,4 +26,4 @@ Other slots need no file: `load_poe2db_pool(path, "Amulet")` reads them straight
 
 `tests/golden` holds crafting questions with exact answers that other projects replay too. Their format and rules are in
 [its README](tests/golden/README.md). A published file never changes: add a new version for new cases. Only add a case
-when the rule is settled; anything that depends on an estimate stays out.
+when the rule is settled, or when the case itself says what it assumes.

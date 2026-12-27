@@ -273,6 +273,7 @@ def apply_patch_1_0_1_adjustments(
                         t[2], t[3] = _PATCH_1_0_1_RING_DMG_PCT_RANGES[key]
                     if not already_scaled and t[4] > 1:
                         t[4] = max(1, int(round(float(t[4]) * PATCH_1_0_1_RING_DAMAGE_WEIGHT)))
+                        out["_patch_1_0_1_weights_scaled"] = True
         for fam in out.get("suffixes", []):
             fn = fam.get("family")
             tiers = fam.get("tiers", [])
@@ -282,12 +283,14 @@ def apply_patch_1_0_1_adjustments(
                     for t in tiers:
                         if t[4] > 1:
                             t[4] = max(1, int(round(float(t[4]) * PATCH_1_0_1_CAST_SPEED_WEIGHT)))
+                            out["_patch_1_0_1_weights_scaled"] = True
             elif fn in _LIFE_REGEN_FAMILIES:
                 already_scaled = bool(tiers) and all(int(t[4]) <= 800 for t in tiers if t[4] > 1)
                 if not already_scaled:
                     for t in tiers:
                         if t[4] > 1:
                             t[4] = max(1, int(round(float(t[4]) * PATCH_1_0_1_LIFE_REGEN_WEIGHT)))
+                            out["_patch_1_0_1_weights_scaled"] = True
     elif slot == "amulet":
         for fam in out.get("prefixes", []):
             if fam.get("family") in _AMULET_SPELL_DMG_FAMILIES:
@@ -304,12 +307,14 @@ def apply_patch_1_0_1_adjustments(
                     for t in tiers:
                         if t[4] > 1:
                             t[4] = max(1, int(round(float(t[4]) * PATCH_1_0_1_CAST_SPEED_WEIGHT)))
+                            out["_patch_1_0_1_weights_scaled"] = True
             elif fn in _LIFE_REGEN_FAMILIES:
                 already_scaled = bool(tiers) and all(int(t[4]) <= 800 for t in tiers if t[4] > 1)
                 if not already_scaled:
                     for t in tiers:
                         if t[4] > 1:
                             t[4] = max(1, int(round(float(t[4]) * PATCH_1_0_1_LIFE_REGEN_WEIGHT)))
+                            out["_patch_1_0_1_weights_scaled"] = True
 
     out["_patch_1_0_1_applied"] = True
     return out

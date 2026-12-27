@@ -782,6 +782,8 @@ class Item:
     def estimates(self, well: bool = False) -> set[str]:
         """Estimates that decide which mods this item can gain, by an Exalt or (`well`) by a bone."""
         out = {"hidden_weights"} if self.pool.has_hidden_weights else set()
+        if self.pool.raw.get("_patch_1_0_1_weights_scaled"):
+            out.add("patch_weights")
         if any(self.pool.needs_two_group_rule(m.family, well) for m in self.mods):
             out.add("two_groups")
         return out
@@ -1454,7 +1456,7 @@ def parse_item_text(text: str, pool: Pool, default_base: str = "Gold Ring", defa
                 continue
             mod_blocks.append([ln.strip() for ln in b.splitlines() if ln.strip()])
     else:
-        mod_blocks = [lines]
+        mod_blocks = [[ln for ln in lines if not ln.lower().startswith(_METADATA_BLOCK_PREFIXES)]]
 
     for block_lines in mod_blocks:
         skip_header = False

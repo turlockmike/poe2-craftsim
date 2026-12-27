@@ -11,6 +11,7 @@ from poe2_craftsim.estimates import ESTIMATES, FALLBACK_PRICES, PriceList, divin
 from poe2_craftsim.exact import compare_next_actions, solve_mdp
 from poe2_craftsim.model import Item, Mod, load_json
 from poe2_craftsim.ops import Crafter
+from poe2_craftsim.poe2db import poe2db_slot_to_pool_dict
 from poe2_craftsim.sim import load_prices
 from support import ROOT, RingPoolTestCase
 
@@ -51,6 +52,28 @@ class EstimateTests(RingPoolTestCase):
             crafter = Crafter({"side_split": option}, self.pool, None, self.prices)
             self.assertTrue(crafter.op_exalt(self.rare(*mods), {}))
             self.assertEqual(crafter.estimates, expected)
+
+    def test_catalysts_bloodmarks_and_scaled_weights_are_estimates(self):
+        def used(op, step, *mods, **recipe):
+            crafter = Crafter(recipe, self.pool, None, {**self.prices, "Bloodvial of Rithva": 1.0}, rng=random.Random(3))
+            it = self.rare(*mods)
+            it.quality, it.quality_tag = (0, None) if op == "op_catalyst" else (20, "fire")
+            self.assertTrue(getattr(crafter, op)(it, step))
+            return crafter.estimates
+
+        fire = {"name": "Xoph's Catalyst"}
+        self.assertEqual(used("op_catalyst", fire), {"catalyst_gain"})
+        self.assertEqual(used("op_catalyst", {**fire, "per_use": 5}), set())
+        exalt = {"side": "suffix", "catalyse": True}
+        self.assertEqual(used("op_exalt", exalt), {"catalyst_weight"})
+        self.assertEqual(used("op_exalt", {**exalt, "bias": 5}), set())
+        self.assertEqual(used("op_bloodvial", {"name": "Bloodvial of Rithva"}, ("fire_res", "suffix")), {"hidden_weights"})
+
+        tier = {"ilvl": 1, "weight": 100, "str": "(9\u201412)% increased Cast Speed"}
+        slot = {"suffix": [{"family": "IncreasedCastSpeed", "tiers": [tier]}]}
+        for scale, expected in ((True, {"patch_weights"}), (False, set())):
+            pool = poe2db_slot_to_pool_dict(slot, "Ring", apply_1_0_1=scale)
+            self.assertEqual(Item("Gold Ring", 82, pool).estimates(), expected)
 
     def test_bone_without_an_omen_picks_a_side_by_estimate(self):
         crafter = Crafter({}, self.pool, None, self.prices, rng=random.Random(1))

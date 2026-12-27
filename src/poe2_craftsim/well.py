@@ -154,7 +154,9 @@ class Well:
             return set()
         if not self.lord:
             return {"well_split", "hidden_weights"}
-        groups = {frozenset(mod_groups(e)) for e in self.exclusive}
-        if len(groups) < CHOICES:
-            return {"lord_fill"}
-        return {"hidden_weights"} if len(groups) > CHOICES else set()
+        groups = {mod_groups(e) for e in self.exclusive}
+        out = {"lord_fill"} if len(groups) < CHOICES else set()
+        # With 3 choices for at most 3 mods, all are shown and their weights do not matter.
+        if len(self.exclusive) > min(len(groups), CHOICES):
+            out.add("hidden_weights")
+        return out

@@ -67,6 +67,14 @@ class WellTests(RingPoolTestCase):
     def test_lord_estimates(self):
         self.assertEqual(Well(rare(small_pool(3)), "suffix", "ulaman").estimates(), set())
         self.assertEqual(Well(rare(small_pool(4)), "suffix", "ulaman").estimates(), {"hidden_weights"})
+        # Two mods of one group: 3 groups are certain to show, but which of the two does depends on their weights.
+        pool = small_pool(4)
+        pool.exclusives[0][2]["group"] = pool.exclusives[1][2]["group"] = "same"
+        for row, e in zip(pool.desecrated["ulaman"]["suffix"], pool.exclusives, strict=True):
+            row += [65, 0, [], e[2]["group"]]
+        well = Well(rare(Pool(pool.raw)), "suffix", "ulaman")
+        self.assertEqual(well.estimates(), {"hidden_weights"})
+        self.assertAlmostEqual(well.hit_prob(lambda e: e["family"] == "u0"), 0.5)
         self.assertAlmostEqual(Well(rare(small_pool(4)), "suffix", "ulaman").hit_prob(lambda e: e["family"] == "u0"), 0.75)
 
     def test_below_level_65_only_ordinary_mods_and_no_estimate(self):
