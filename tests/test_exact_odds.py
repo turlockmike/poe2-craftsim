@@ -525,6 +525,25 @@ class ExactOddsTests(RingPoolTestCase):
         rib_row = next(row for row in res["policy"] if row["action"].startswith("Rib (suffix)"))
         self.assertAlmostEqual(rib_row["step_cost_ex"], 11.0 + 1.0, delta=6.0)
 
+    def test_mdp_uses_the_slot_counts_of_the_base(self):
+        """A Rare jewel has 2 prefixes and 2 suffixes, so no state may hold more."""
+        spec = {
+            "name": "jewel", "base": "Ruby", "ilvl": 82, "base_cost": 10, "start_rarity": "rare", "start_hits": [0],
+            "targets": [
+                {"label": "Life", "side": "prefix", "families": ["life"], "max_tier": 0},
+                {"label": "Fire", "side": "suffix", "families": ["fire_res"], "max_tier": 0},
+            ],
+            "allow_desecrate": False,
+        }
+        jewel, ring = (
+            solve_mdp({**spec, "base": base}, self.pool, self.prices, mc_rollouts=0, seed=1) for base in ("Ruby", "Gold Ring"))
+        junk = [[tuple(int(n[0]) for n in row["state"].split("junk ")[1].split("/")) for row in res["policy"] if "junk" in row["state"]]
+                for res in (jewel, ring)]
+        self.assertTrue(junk[0])
+        self.assertLessEqual(max(p for p, _ in junk[0]), 2)
+        self.assertLessEqual(max(s for _, s in junk[0]), 2)
+        self.assertNotEqual(jewel["expected_cost_ex"], ring["expected_cost_ex"])
+
 
 if __name__ == "__main__":
     unittest.main()

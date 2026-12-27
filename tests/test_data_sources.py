@@ -1,4 +1,6 @@
 """Adapters for Craft of Exile 2 and poe2db mod pools."""
+import json
+import os
 import random
 import unittest
 
@@ -13,7 +15,7 @@ from poe2_craftsim.model import (
 from poe2_craftsim.ops import Crafter
 from poe2_craftsim.poe2db import poe2db_slot_to_pool_dict
 from poe2_craftsim.well import draw_offer
-from support import RingPoolTestCase
+from support import ROOT, RingPoolTestCase
 
 
 class DataSourcesTests(RingPoolTestCase):
@@ -25,6 +27,7 @@ class DataSourcesTests(RingPoolTestCase):
         self.assertEqual(len(pool_dict["prefixes"]), 1)
         self.assertEqual(len(pool_dict["suffixes"]), 1)
         self.assertEqual(pool_dict["prefixes"][0]["tiers"][-1], [1, 54, 100, 119, 1000])
+        self.assertEqual(pool_dict["prefixes"][0]["group"], "IncreasedLife")
         self.assertIn("Solar Amulet", pool_dict["bases"])
         # Exported pool must plug straight into Pool + Item
         p = Pool(pool_dict)
@@ -148,6 +151,49 @@ class DataSourcesTests(RingPoolTestCase):
         crafter = Crafter({}, pool, None, {"Greater Essence of Tests": 1.0}, rng=random.Random(0))
         self.assertFalse(crafter.op_essence(item("gem_level_spell", rarity="magic"), {"name": "Greater Essence of Tests"}))
         self.assertTrue(crafter.op_essence(item(rarity="normal"), {"name": "Greater Essence of Tests"}))
+
+    def test_family_names_never_cover_two_mod_groups(self):
+        """Every slot in the golden files: a name that covers two groups would block mods that can roll."""
+        for file in ("crafting_golden_v1.json", "crafting_golden_v2.json"):
+            with open(os.path.join(ROOT, "tests", "golden", file), encoding="utf-8") as f:
+                pools = json.load(f)["pools"]
+            for name, slot in pools.items():
+                pool = Pool(poe2db_slot_to_pool_dict(slot, name))
+                groups = {}
+                for side in ("prefixes", "suffixes"):
+                    for fam in pool[side]:
+                        groups.setdefault(fam["family"], set()).add(fam["group"])
+                for _, _, row in pool.exclusives:
+                    groups.setdefault(row["family"], set()).add(row["group"])
+                self.assertEqual({k: v for k, v in groups.items() if len(v) > 1}, {}, name)
+        self.assertEqual(pool.find_family("life_regen")[1]["group"], "LifeRegeneration")  # the Belt pool
+        self.assertIn("flaskextraliferegeneration", {row["family"] for _, _, row in pool.exclusives})
+
+    def test_look_alike_groups_essences_and_hidden_weights(self):
+        slot = {
+            "prefix": [],
+            "suffix": [
+                {"family": "LightningResistance", "tiers": [{"ilvl": 1, "weight": 100, "str": "+(6\u201410)% to Lightning Resistance"}]},
+                {"family": "MaximumLightningResistance", "tiers": [
+                    {"ilvl": 1, "weight": 1, "weight_known": False, "str": "+1% to Maximum Lightning Resistance"}]},
+                {"family": "LifeLeech", "tiers": [{"ilvl": 1, "weight": 100, "str": "Leech (7\u20147.9)% of Physical Attack Damage as Life"}]},
+            ],
+            "perfect_essence": [
+                {"gen": "suffix", "ilvl": 72, "name": "Perfect Essence of Tests", "family": "IncreasedCastSpeed|IncreasedAttackSpeed",
+                 "str": "(7\u20149)% increased Attack Speed"},
+                {"gen": "suffix", "ilvl": 65, "name": "Essence of the Abyss", "family": "AbyssMark", "str": "Bears the Mark"},
+            ],
+        }
+        pool = Pool(poe2db_slot_to_pool_dict(slot, "Boots (INT)"))
+        self.assertEqual([f["family"] for f in pool.suffixes], ["ltng_res", "maximumlightningresistance", "lifeleech"])
+        self.assertEqual(pool.find_family("lifeleech")[1]["tiers"][0][2:4], [7, 8])  # rounded, not cut off
+        self.assertTrue(pool.has_hidden_weights)
+        it = Item("Silk Slippers", 82, pool)
+        self.assertIn("hidden_weights", it.estimates())
+        self.assertEqual(list(pool.essences), ["Perfect Essence of Tests"])
+        essence = pool.essences["Perfect Essence of Tests"]
+        self.assertTrue(essence["replaces"])
+        self.assertEqual(pool.groups_of(essence["family"]), {"IncreasedCastSpeed", "IncreasedAttackSpeed"})
 
 
 if __name__ == "__main__":
