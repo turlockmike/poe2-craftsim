@@ -510,20 +510,112 @@ class _CraftProblem:
         return actions
 
     def _desecrate_actions(self, rep: Item, state: MdpState) -> list[Action]:
-        """A bone on each open side that still needs a target, with and without Abyssal Echoes."""
+        """A bone on each eligible side that still needs a target, with and without Abyssal Echoes.
+
+        Supports both open sides and full sides with >= 1 unfractured, revealed mod (via
+        Sinistral/Dextral Necromancy replacing 1 random unfractured mod on that side).
+        """
         if not self.allow_desecrate or state[4] != 0:
             return []
         open_p, open_s = self.open_slots(state)
         actions: list[Action] = []
         for side, word, open_here in (("prefix", "Sinistral", open_p), ("suffix", "Dextral", open_s)):
             wanted = [(i, t) for i, t in self.missing(state[1], side) if t.allow_desecrated]
-            if open_here <= 0 or not wanted:
+            if not wanted:
                 continue
-            cost, label = self.price(self.bone), ""
-            if open_p > 0 and open_s > 0:
-                cost += self.price(f"Omen of {word} Necromancy")
-                label = f" + {word} Necro"
-            actions += self._reveal_actions(rep, state, side, wanted, cost, f"{self.bone.split()[-1]} ({side}){label}")
+            if open_here > 0:
+                cost, label = self.price(self.bone), ""
+                if open_p > 0 and open_s > 0:
+                    cost += self.price(f"Omen of {word} Necromancy")
+                    label = f" + {word} Necro"
+                actions += self._reveal_actions(rep, state, side, wanted, cost, f"{self.bone.split()[-1]} ({side}){label}")
+            else:
+                cost = self.price(self.bone) + self.price(f"Omen of {word} Necromancy")
+                label = f"{self.bone.split()[-1]} ({side}) + {word} Necro"
+                actions += self._full_side_desecrate_actions(rep, state, side, cost, label)
+        return actions
+
+    def _full_side_desecrate_actions(
+        self, rep: Item, state: MdpState, side: str, cost: float, label: str
+    ) -> list[Action]:
+        """Sinistral/Dextral Necromancy on a full side: removes 1 random unfractured, revealed mod
+        on `side` and reveals a Desecrated mod on `side` via the Well of Souls."""
+        _, hit_mask, jp, js, _ = state
+        hit_indices_on_side = [
+            j for j, t in enumerate(self.targets)
+            if (hit_mask & (1 << j)) and t.side == side
+        ]
+        mod_to_hit: dict[int, int] = {}
+        used_mods: set[int] = set()
+        for j in hit_indices_on_side:
+            t_fams = set(self.targets[j].families)
+            for idx, m in enumerate(rep.mods):
+                if idx not in used_mods and m.side == side and m.family in t_fams:
+                    mod_to_hit[idx] = j
+                    used_mods.add(idx)
+                    break
+
+        branches: list[tuple[Item, int, int, int, list[tuple[int, TargetMod]]]] = []
+        for idx, m in enumerate(rep.mods):
+            if m.side != side or m.fractured or m.unrevealed:
+                continue
+            sub = rep.clone()
+            del sub.mods[idx]
+            if idx in mod_to_hit:
+                rem_mask = hit_mask & ~(1 << mod_to_hit[idx])
+                rem_jp, rem_js = jp, js
+            else:
+                rem_mask = hit_mask
+                rem_jp = jp - (side == "prefix")
+                rem_js = js - (side == "suffix")
+            wanted_after = [(i, t) for i, t in self.missing(rem_mask, side) if t.allow_desecrated]
+            branches.append((sub, rem_mask, rem_jp, rem_js, wanted_after))
+
+        if not branches:
+            return []
+
+        branch_p = 1.0 / len(branches)
+        branch_data: list[
+            tuple[Well, Item, int, int, int, list[tuple[int, TargetMod]], list[tuple[int, float]], float]
+        ] = []
+        for sub, rem_mask, rem_jp, rem_js, wanted_after in branches:
+            well = Well(sub, side)
+            shares = [
+                (i, max(1e-9, well.hit_prob(lambda e, t=t: t.matches(e["family"], e["tier"]))))
+                for i, t in wanted_after
+            ]
+            branch_data.append((well, sub, rem_mask, rem_jp, rem_js, wanted_after, shares, sum(w for _, w in shares)))
+
+        actions: list[Action] = []
+        for echoes in (0, 1):
+            agg: dict[MdpState, float] = {}
+            any_progress = False
+            ests: set[str] = set()
+            for well, sub, rem_mask, rem_jp, rem_js, wanted_after, shares, total_w in branch_data:
+                ests |= well.estimates() | sub.estimates(well=True)
+                if wanted_after and total_w > 0:
+                    p_hit = well.hit_prob(
+                        lambda e, _w=wanted_after: any(t.matches(e["family"], e["tier"]) for _, t in _w),
+                        echoes,
+                    )
+                else:
+                    p_hit = 0.0
+                if p_hit > 0:
+                    for i, w in shares:
+                        nxt = (2, rem_mask | (1 << i), rem_jp, rem_js, 2)
+                        if nxt[1].bit_count() > hit_mask.bit_count():
+                            any_progress = True
+                        agg[nxt] = agg.get(nxt, 0.0) + branch_p * p_hit * (w / total_w)
+                if p_hit < 1.0:
+                    miss_st = (2, rem_mask, rem_jp + (side == "prefix"), rem_js + (side == "suffix"), 1)
+                    agg[miss_st] = agg.get(miss_st, 0.0) + branch_p * (1.0 - p_hit)
+
+            if not any_progress or not agg:
+                continue
+            echo_cost = self.price("Omen of Abyssal Echoes") if echoes else 0.0
+            name = label + (" + Echoes" if echoes else "")
+            self.estimates[state, name] = ests
+            actions.append((name, cost + echo_cost, list(agg.items())))
         return actions
 
     def _reveal_actions(

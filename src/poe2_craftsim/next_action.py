@@ -181,7 +181,8 @@ class _Ranking:
 
     # --- Desecration ---
     def bones(self) -> Iterator[dict[str, Any]]:
-        """Bones on every open side, with and without Abyssal Echoes, a higher floor or a Lord omen."""
+        """Bones on every eligible side (open, or full with >=1 unfractured/revealed mod via
+        Sinistral/Dextral Necromancy), with and without Abyssal Echoes, a higher floor or a Lord omen."""
         if self.item.has_desecrated():
             return
         _, preserved, ancient, allow_lord_omens = _slot_craft_rules(self.item.base)
@@ -193,36 +194,70 @@ class _Ranking:
             bones.append((ancient, CURRENCY_MIN_ILVL["ancient_bone"]))
 
         for side in [self.side] if self.side else ["prefix", "suffix"]:
-            if not self.item.open_side(side):
-                continue
+            is_open = self.item.open_side(side)
+            if is_open:
+                branch_items = [self.item]
+            else:
+                removable = [
+                    idx for idx, m in enumerate(self.item.mods)
+                    if m.side == side and not m.fractured and not m.unrevealed
+                ]
+                if not removable:
+                    continue
+                branch_items = []
+                for idx in removable:
+                    sub = self.item.clone()
+                    del sub.mods[idx]
+                    branch_items.append(sub)
             omens: list[str | tuple[str, ...]] = []
             label = f"({side})"
-            if self.both_open:
+            if self.both_open or not is_open:
                 omens.append(f"Omen of {SIDE_WORDS[side]} Necromancy")
                 label += f" + {SIDE_WORDS[side]} Necro"
             for bone, floor in bones:
-                yield from self._bone_rows(f"{bone} {label}", [bone, *omens], side, None, floor)
+                yield from self._bone_rows(f"{bone} {label}", [bone, *omens], branch_items, side, None, floor)
             if allow_lord_omens:
                 kind = preserved.split()[-1]
                 for lord, names in _ABYSSAL_LORD_OMENS:
                     # Only worth it for that Lord's own mods: it never raises the odds of an ordinary one.
-                    if any(self.is_hit(e) for e in Well(self.item, side, lord, blocked_families=self.blocked).exclusive):
+                    if any(
+                        self.is_hit(e)
+                        for sub in branch_items
+                        for e in Well(sub, side, lord, blocked_families=self.blocked).exclusive
+                    ):
                         yield from self._bone_rows(
-                            f"{kind} + {lord.title()} Omen {label}", [preserved, *omens, names], side, lord, 0
+                            f"{kind} + {lord.title()} Omen {label}",
+                            [preserved, *omens, names],
+                            branch_items,
+                            side,
+                            lord,
+                            0,
                         )
 
     def _bone_rows(
-        self, label: str, currencies: list[str | tuple[str, ...]], side: str, lord: str | None, floor: int
+        self,
+        label: str,
+        currencies: list[str | tuple[str, ...]],
+        branch_items: list[Item],
+        side: str,
+        lord: str | None,
+        floor: int,
     ) -> Iterator[dict[str, Any]]:
-        well = Well(self.item, side, lord, floor, blocked_families=self.blocked)
-        unblocked = Well(self.item, side, lord, floor) if self.blocked else well
+        wells = [Well(sub, side, lord, floor, blocked_families=self.blocked) for sub in branch_items]
+        unblocked = [Well(sub, side, lord, floor) for sub in branch_items] if self.blocked else wells
+        estimates: set[str] = set()
+        for sub, w in zip(branch_items, wells, strict=True):
+            estimates |= w.estimates() | sub.estimates(well=True)
+        n = len(branch_items)
         for echoes in (0, 1):
             # Abyssal Echoes is spent on the reveal even when no reroll is needed.
             row = self.row(
                 label + (" + Echoes" if echoes else ""),
-                lambda blocked, echoes=echoes: (well if blocked else unblocked).hit_prob(self.is_hit, echoes),
+                lambda blocked, echoes=echoes: sum(
+                    w.hit_prob(self.is_hit, echoes) for w in (wells if blocked else unblocked)
+                ) / n,
                 [*currencies, ECHOES] if echoes else currencies,
-                well.estimates() | self.item.estimates(well=True),
+                estimates,
             )
             if row:
                 yield row

@@ -601,6 +601,485 @@ class Patch101Tests(RingPoolTestCase):
         self.assertEqual(sp.find_family("puppet_master_chance")[0], "suffix")
         self.assertEqual(len(sp.find_family("puppet_master_chance")[1]["tiers"]), 2)
 
+    def test_patch_1_0_1_reforging_bench_3_option_forgemark_and_bloodvial_reveals(self):
+        """1.0.1: Forgemark & Bloodvial reveals draw up to 3 distinct mod-group options without replacement:
+        Komaki 2-mod Sceptre = 100%, Eldra 3-mod Focus = 100%, N>3 matches exact 3-choice odds, and stacked reveals exclude already-revealed families."""
+        from poe2_craftsim.well import exact_desecrate_hit_prob
+
+        # 1. Bloodvial of Komaki on Sceptre (2 mods) -> both shown = 100% hit rate for either preferred mod!
+        sceptre_pool = Pool({
+            "prefixes": [],
+            "suffixes": [{"family": "fire_res", "text": "+#% Fire", "tags": ["fire"], "tiers": [[1, 70, 30, 40, 1000]]}],
+            "bloodmarks": [
+                {"side": "suffix", "ilvl": 65, "weight": 1, "family": "bm_puppeteer", "text": "Puppeteer Effect #%", "lo": 20, "hi": 30, "tags": ["conquerors_karui_mod"]},
+                {"side": "suffix", "ilvl": 65, "weight": 1, "family": "bm_allies_rage", "text": "Allies Gain # Rage", "lo": 3, "hi": 3, "tags": ["conquerors_karui_mod"]},
+            ],
+        })
+        prices = {
+            "Bloodvial of Komaki": 35.0,
+            "Bloodvial of Eldra": 40.0,
+            "Bloodvial of Rithva": 50.0,
+            "Auric Gold": 55.0,
+            "Vermilion Gold": 5.0,
+        }
+        for target in ("bm_puppeteer", "bm_allies_rage"):
+            for seed in range(25):
+                cr = Crafter({}, sceptre_pool, None, prices, rng=random.Random(seed))
+                it = Item("Omen Sceptre", 82, sceptre_pool)
+                it.rarity = "rare"
+                it.mods.append(Mod("fire_res", "suffix", 1, 70, 35, "Fire"))
+                self.assertTrue(cr.op_bloodvial(it, {"name": "Bloodvial of Komaki", "prefer": [target]}))
+                self.assertEqual(it.mods[0].family, target)
+                self.assertTrue(it.mods[0].fractured)
+                # All 2 mods are guaranteed shown in 3 choices -> weights do not affect which mods appear.
+                self.assertNotIn("hidden_weights", cr.estimates)
+
+        # 2. Bloodvial of Eldra on Focus (3 mods) -> all 3 shown = 100% hit rate for any preferred mod!
+        focus_pool = Pool({
+            "prefixes": [],
+            "suffixes": [{"family": "fire_res", "text": "+#% Fire", "tags": ["fire"], "tiers": [[1, 70, 30, 40, 1000]]}],
+            "bloodmarks": [
+                {"side": "suffix", "ilvl": 65, "weight": 1, "family": f"bm_focus_{i}", "text": f"Focus BM {i} #", "lo": 5, "hi": 10, "tags": ["conquerors_ezomyte_mod"]}
+                for i in range(3)
+            ],
+        })
+        for target in ("bm_focus_0", "bm_focus_1", "bm_focus_2"):
+            for seed in range(25):
+                cr = Crafter({}, focus_pool, None, prices, rng=random.Random(seed))
+                it = Item("Tasalian Focus", 82, focus_pool)
+                it.rarity = "rare"
+                it.mods.append(Mod("fire_res", "suffix", 1, 70, 35, "Fire"))
+                self.assertTrue(cr.op_bloodvial(it, {"name": "Bloodvial of Eldra", "prefer": [target]}))
+                self.assertEqual(it.mods[0].family, target)
+                self.assertNotIn("hidden_weights", cr.estimates)
+
+        # 3. N > 3 Bloodmark pool (Ring Rithva has 5 equal-weight Bloodmarks -> exact 3/5 = 60%, NOT 1/5 = 20%!)
+        ring_bms = self.pool.raw["bloodmarks"]
+        self.assertEqual(len(ring_bms), 5)
+        target_bm = ring_bms[0]["family"]
+        rng = random.Random(101)
+        cr_bm = Crafter({}, self.pool, None, prices, rng=rng)
+        trials = 2500
+        hits = 0
+        for _ in range(trials):
+            it = Item("Gold Ring", 82, self.pool)
+            it.rarity = "rare"
+            it.mods.append(Mod("fire_res", "suffix", 1, 70, 35, "Fire"))
+            self.assertTrue(cr_bm.op_bloodvial(it, {"name": "Bloodvial of Rithva", "prefer": [target_bm]}))
+            hits += any(m.family == target_bm for m in it.mods)
+        self.assertAlmostEqual(hits / trials, 3.0 / 5.0, delta=0.03)
+        self.assertIn("hidden_weights", cr_bm.estimates)
+
+        # 4. N > 3 Forgemark pool matches exact 3-option without-replacement odds (NOT single-draw odds!)
+        fm_pool = Pool({
+            "prefixes": [
+                {"family": f"p{i}", "group": f"G{i}", "text": f"P{i} #", "tags": [], "tiers": [[1, 50, 10, 20, w]]}
+                for i, w in enumerate((100, 200, 300, 400, 500))
+            ],
+            "suffixes": [
+                {"family": "s0", "group": "S0", "text": "S0 #", "tags": [], "tiers": [[1, 50, 10, 20, 1000]]},
+            ],
+        })
+        entries = [
+            {"family": f"p{i}", "group": f"G{i}", "weight": float(w), "tier": 1}
+            for i, w in enumerate((100, 200, 300, 400, 500))
+        ]
+        exact_p0 = exact_desecrate_hit_prob(entries, lambda e: e["family"] == "p0", k=3, echoes=0)
+        single_p0 = 100.0 / 1500.0
+        self.assertGreater(exact_p0, single_p0 * 3.0)  # 3-option choice is dramatically higher than single-draw
+
+        cr_fm = Crafter({}, fm_pool, None, prices, rng=random.Random(202))
+        fm_hits = 0
+        for _ in range(3000):
+            it = Item("Gold Ring", 82, fm_pool)
+            it.rarity = "rare"
+            it.mods.append(Mod("p4", "prefix", 1, 50, 15, "P4"))
+            self.assertTrue(cr_fm.op_forgemark(it, {"name": "Auric Gold", "target_family": "p4", "prefer": ["p0"]}))
+            fm_hits += any(m.family == "p0" and m.fractured for m in it.mods)
+        self.assertAlmostEqual(fm_hits / 3000, exact_p0, delta=0.025)
+
+        # 5. Stacked multi-Forgemark reveal resolves each veil via 3-option distinct-family reveal,
+        #    excluding families already revealed by earlier veils, and preserves base Forgemark min_ilvl=0!
+        for seed in range(25):
+            cr_st = Crafter({}, fm_pool, None, prices, rng=random.Random(seed))
+            it_st = Item("Gold Ring", 82, fm_pool)
+            it_st.rarity = "rare"
+            it_st.mods.append(Mod("p2", "prefix", 1, 50, 15, "P2"))
+            it_st.mods.append(Mod("p3", "prefix", 1, 50, 15, "P3"))
+            it_st.mods.append(Mod("p4", "prefix", 1, 50, 15, "P4"))
+            self.assertTrue(cr_st.op_forgemark(it_st, {"name": "Auric Gold", "target_family": "p3", "unrevealed_only": True}))
+            self.assertTrue(cr_st.op_forgemark(it_st, {"name": "Auric Gold", "target_family": "p4", "unrevealed_only": True}))
+            # 4 eligible families remain (p0, p1, p3, p4; p2 is still on item). Preferring p0 then p1 hits p0/p1 cleanly with no duplicates!
+            self.assertTrue(cr_st.op_reveal_forgemark(it_st, {"prefer": ["p0", "p1"]}))
+            fams = [m.family for m in it_st.mods]
+            self.assertEqual(len(fams), len(set(fams)))
+            self.assertEqual(len([m for m in it_st.mods if m.fractured]), 2)
+
+        # Base Forgemark (Vermilion Gold, min_ilvl=0) deferred reveal keeps min_ilvl=0 (does NOT force 35)
+        low_pool = Pool({
+            "prefixes": [
+                {"family": "low_p", "text": "Low #", "tags": [], "tiers": [[2, 10, 1, 5, 1000], [1, 40, 10, 15, 1000]]},
+                {"family": "other_p", "text": "Other #", "tags": [], "tiers": [[1, 10, 1, 5, 1000]]},
+            ],
+            "suffixes": [],
+        })
+        saw_low_tier = False
+        for seed in range(30):
+            cr_low = Crafter({}, low_pool, None, prices, rng=random.Random(seed))
+            it_low = Item("Gold Ring", 60, low_pool)
+            it_low.rarity = "rare"
+            it_low.mods.append(Mod("other_p", "prefix", 1, 10, 3, "Other"))
+            self.assertTrue(cr_low.op_forgemark(it_low, {"name": "Vermilion Gold", "unrevealed_only": True}))
+            self.assertTrue(cr_low.op_reveal_forgemark(it_low, {"prefer": ["low_p"]}))
+            if any(m.family == "low_p" and m.tier == 2 for m in it_low.mods):
+                saw_low_tier = True
+                break
+        self.assertTrue(saw_low_tier)
+
+    def test_patch_1_0_1_sevira_ilvl65_fracture_guards_and_catalyst_slot_separation(self):
+        """1.0.1 legality gates: Bloodvial of Sevira min_ilvl=65 (blocked at 64); op_fracture blocked on Jewels
+        and unrevealed Forgemark/Bloodmark; op_catalyst enforces Refined=Jewels ONLY & standard=Rings/Amulets ONLY."""
+        from poe2_craftsim import BLOODVIAL_RULES
+
+        # 1. Bloodvial of Sevira: min_ilvl=65 (drop_level=75) -> allowed at 65 on Amulet & Belt, blocked at 64!
+        self.assertEqual(BLOODVIAL_RULES["Bloodvial of Sevira"]["min_ilvl"], 65)
+        bm_pool = Pool({
+            "prefixes": [
+                {"family": "life", "text": "+# Life", "tags": ["life"], "tiers": [[1, 50, 80, 99, 1000]]},
+                {"family": "mana", "text": "+# Mana", "tags": ["mana"], "tiers": [[1, 50, 60, 79, 1000]]},
+            ],
+            "suffixes": [
+                {"family": "fire_res", "text": "+#% Fire", "tags": ["fire"], "tiers": [[1, 50, 30, 40, 1000]]},
+                {"family": "cold_res", "text": "+#% Cold", "tags": ["cold"], "tiers": [[1, 50, 30, 40, 1000]]},
+            ],
+            "bloodmarks": [
+                {"side": "suffix", "ilvl": 65, "weight": 1, "family": "bm_vamp", "text": "Vampire Mod #", "lo": 5, "hi": 10, "tags": ["conquerors_vampire_mod"]},
+            ],
+        })
+        prices = {
+            "Bloodvial of Sevira": 60.0,
+            "Fracturing Orb": 150.0,
+            "Auric Gold": 55.0,
+            "Bloodvial of Rithva": 50.0,
+            "Sanguar Oil": 15.0,
+            "Flesh Catalyst": 5.0,
+            "Necrotic Catalyst": 8.0,
+            "Refined Flesh Catalyst": 12.0,
+            "Refined Necrotic Catalyst": 18.0,
+        }
+        cr = Crafter({}, bm_pool, None, prices, rng=random.Random(7))
+        for base in ("Solar Amulet", "Heavy Belt"):
+            it64 = Item(base, 64, bm_pool)
+            it64.rarity = "rare"
+            it64.mods.append(Mod("fire_res", "suffix", 1, 50, 35, "Fire"))
+            self.assertFalse(cr.op_bloodvial(it64, {"name": "Bloodvial of Sevira"}), base)
+            self.assertEqual(it64.cost, 0.0)
+
+            it65 = Item(base, 65, bm_pool)
+            it65.rarity = "rare"
+            it65.mods.append(Mod("fire_res", "suffix", 1, 50, 35, "Fire"))
+            self.assertTrue(cr.op_bloodvial(it65, {"name": "Bloodvial of Sevira"}), base)
+            self.assertEqual(it65.mods[0].family, "bm_vamp")
+            self.assertTrue(it65.mods[0].fractured)
+
+        # 2. op_fracture strictly blocked on Jewels (even with 4 explicit mods!) & on items holding unrevealed Forgemark/Bloodmark
+        for jewel_base in ("Ruby Jewel", "Sapphire Jewel", "Time-Lost Diamond"):
+            it_j = Item(jewel_base, 82, bm_pool)
+            it_j.rarity = "rare"
+            it_j.mods = [
+                Mod("life", "prefix", 1, 50, 90, "Life"),
+                Mod("mana", "prefix", 1, 50, 70, "Mana"),
+                Mod("fire_res", "suffix", 1, 50, 35, "Fire"),
+                Mod("cold_res", "suffix", 1, 50, 35, "Cold"),
+            ]
+            self.assertFalse(cr.op_fracture(it_j, {}), jewel_base)
+            self.assertEqual(it_j.cost, 0.0)
+            self.assertFalse(it_j.has_fractured())
+
+        # Unrevealed Forgemark, Bloodmark, or Sanguar Upgrade blocks Fracturing Orb even with 4 other fracturable mods
+        for veil_fam in ("__forgemark__", "__bloodmark__", "__sanguar_upgrade__"):
+            it_v = Item("Gold Ring", 82, self.pool)
+            it_v.rarity = "rare"
+            it_v.mods = [
+                Mod("life", "prefix", 1, 54, 120, "Life"),
+                Mod("mana", "prefix", 1, 75, 110, "Mana"),
+                Mod("fire_res", "suffix", 1, 82, 42, "Fire"),
+                Mod("cold_res", "suffix", 1, 82, 42, "Cold"),
+                Mod(veil_fam, "suffix", 0, 35, 0, "Unrevealed Veil", unrevealed=True),
+            ]
+            self.assertTrue(it_v.has_fm_veiled())
+            self.assertFalse(cr.op_fracture(it_v, {}), veil_fam)
+            self.assertEqual(it_v.cost, 0.0)
+            self.assertFalse(it_v.has_fractured())
+
+        # 3. op_catalyst strict slot separation: Refined = Jewels ONLY; standard = Rings & Amulets ONLY
+        for jewel_base in ("Ruby Jewel", "Sapphire Jewel", "Time-Lost Diamond"):
+            it_j = Item(jewel_base, 82, self.pool)
+            it_j.rarity = "rare"
+            # Standard Catalyst rejected on Jewel (0 cost, 0 quality)
+            self.assertFalse(cr.op_catalyst(it_j, {"name": "Flesh Catalyst"}), jewel_base)
+            self.assertEqual((it_j.quality, it_j.quality_tag, it_j.cost), (0.0, None, 0.0))
+            # Refined Catalyst accepted on Jewel
+            self.assertTrue(cr.op_catalyst(it_j, {"name": "Refined Necrotic Catalyst", "per_use": 5}), jewel_base)
+            self.assertEqual(it_j.quality, 20.0)
+            self.assertEqual(it_j.quality_tag, "minion")
+            self.assertAlmostEqual(it_j.cost, 4 * 18.0, places=6)
+
+        for jewell_base in ("Gold Ring", "Solar Amulet"):
+            it_ra = Item(jewell_base, 82, self.pool)
+            it_ra.rarity = "rare"
+            # Refined Catalyst rejected on Rings & Amulets
+            self.assertFalse(cr.op_catalyst(it_ra, {"name": "Refined Flesh Catalyst"}), jewell_base)
+            self.assertEqual((it_ra.quality, it_ra.quality_tag, it_ra.cost), (0.0, None, 0.0))
+            # Standard Catalyst accepted on Rings & Amulets
+            self.assertTrue(cr.op_catalyst(it_ra, {"name": "Necrotic Catalyst", "per_use": 5}), jewell_base)
+            self.assertEqual(it_ra.quality, 20.0)
+            self.assertEqual(it_ra.quality_tag, "minion")
+
+        for non_cat_base in ("Heavy Belt", "Bound Sandals", "Ancestral Tiara", "Omen Sceptre", "Tasalian Focus"):
+            it_no = Item(non_cat_base, 82, self.pool)
+            it_no.rarity = "rare"
+            self.assertFalse(cr.op_catalyst(it_no, {"name": "Flesh Catalyst"}), non_cat_base)
+            self.assertFalse(cr.op_catalyst(it_no, {"name": "Refined Flesh Catalyst"}), non_cat_base)
+            self.assertEqual((it_no.quality, it_no.quality_tag, it_no.cost), (0.0, None, 0.0))
+
+    def test_patch_1_0_1_full_side_necromancy_in_next_action_and_mdp(self):
+        """1.0.1: Full-3/3-side Sinistral/Dextral Necromancy is emitted in compare_next_actions and solve_mdp
+        (even when opposite side < 3), respects fractured mods, and matches Monte Carlo."""
+        from poe2_craftsim.exact import solve_mdp
+        from poe2_craftsim.mdp import _CraftProblem, _Recovery
+
+        prices = {
+            "Exalted Orb": 1.0,
+            "Greater Exalted Orb": 4.0,
+            "Perfect Exalted Orb": 40.0,
+            "Omen of Sinistral Exaltation": 5.0,
+            "Omen of Dextral Exaltation": 5.0,
+            "Preserved Collarbone": 30.0,
+            "Ancient Collarbone": 250.0,
+            "Omen of Sinistral Necromancy": 3.0,
+            "Omen of Dextral Necromancy": 3.0,
+            "Omen of Abyssal Echoes": 25.0,
+            "Omen of Light": 120.0,
+            "Orb of Annulment": 15.0,
+            "Divine Orb": 120.0,
+        }
+
+        # 1. next_action.py: 3P/0S and 3P/2S emit Sinistral Necromancy on full prefix side, matching MC!
+        it_3p2s = Item("Gold Ring", 82, self.pool)
+        it_3p2s.rarity = "rare"
+        it_3p2s.mods = [
+            Mod("life", "prefix", 3, 45, 80, "Life"),
+            Mod("mana", "prefix", 3, 45, 70, "Mana"),
+            Mod("evasion", "prefix", 3, 45, 90, "Evasion"),
+            Mod("fire_res", "suffix", 1, 82, 42, "Fire"),
+            Mod("cold_res", "suffix", 1, 82, 42, "Cold"),
+        ]
+        rows = compare_next_actions(it_3p2s, ["phys_att"], 2, prices, side="prefix")
+        sin_row = next((r for r in rows if r["action"] == "Preserved Collarbone (prefix) + Sinistral Necro"), None)
+        self.assertIsNotNone(sin_row)
+        self.assertAlmostEqual(sin_row["cost_ex"], 30.0 + 3.0, places=6)
+
+        # Verify Monte Carlo parity against Crafter.op_desecrate on the exact same 3P/2S item
+        cr = Crafter({}, self.pool, None, prices, rng=random.Random(314))
+        trials = 2500
+        hits = 0
+        for _ in range(trials):
+            tmp = it_3p2s.clone()
+            self.assertTrue(cr.op_desecrate(tmp, {
+                "bone": "Preserved Collarbone",
+                "omen": "Omen of Sinistral Necromancy",
+                "prefer": [{"family": "phys_att", "max_tier": 2}],
+            }))
+            hits += any(m.family == "phys_att" and m.tier <= 2 for m in tmp.mods)
+        self.assertAlmostEqual(hits / trials, sin_row["prob"], delta=0.03)
+
+        # 2. next_action.py: Fractured mods are NEVER removed (all 3 fractured -> no bone rows; 2 fractured -> exact 1-branch Well)
+        it_all_frac = it_3p2s.clone()
+        for m in it_all_frac.side("prefix"):
+            m.fractured = True
+        self.assertEqual(compare_next_actions(it_all_frac, ["phys_att"], 2, prices, side="prefix"), [])
+
+        it_2frac = it_3p2s.clone()
+        it_2frac.mods[0].fractured = True  # life fractured
+        it_2frac.mods[1].fractured = True  # mana fractured
+        # Only evasion (unfractured) can be removed -> targeting evasion T1 works ONLY because evasion is unblocked!
+        rows_2f = compare_next_actions(it_2frac, ["evasion"], 1, prices, side="prefix")
+        self.assertTrue(any(r["action"] == "Preserved Collarbone (prefix) + Sinistral Necro" for r in rows_2f))
+        # Targeting life T1 returns [] because life is fractured and can never be removed!
+        self.assertEqual(compare_next_actions(it_2frac, ["life"], 1, prices, side="prefix"), [])
+
+        # 3. mdp.py: _desecrate_actions emits full-3/3-side Sinistral Necromancy (with exact prob sum=1.0),
+        #    blocks it when all side mods are fractured, and solve_mdp solves a full-3P/0S craft cleanly!
+        spec = {
+            "name": "Full 3P Sinistral Necro MDP",
+            "base": "Gold Ring",
+            "ilvl": 82,
+            "base_cost": 5000.0,
+            "start_rarity": "rare",
+            "start_hits": [],
+            "start_junk_p": 3,
+            "start_junk_s": 0,
+            "start_desec": 0,
+            "targets": [
+                {"label": "Flat Phys", "side": "prefix", "families": ["phys_att"], "max_tier": 2},
+            ],
+            "allow_catalysts": False,
+            "allow_desecrate": True,
+            "allow_annul": False,
+            "allow_omen_of_light": True,
+        }
+        rec = _Recovery.from_spec(spec, False, 0.0, None, False)
+        prob = _CraftProblem(spec, self.pool, prices, rec)
+        full_state = (2, 0, 3, 0, 0)
+        rep_full = Item("Gold Ring", 82, self.pool)
+        rep_full.rarity = "rare"
+        rep_full.mods = [
+            Mod("life", "prefix", 3, 45, 80, "Life"),
+            Mod("mana", "prefix", 3, 45, 70, "Mana"),
+            Mod("evasion", "prefix", 3, 45, 90, "Evasion"),
+        ]
+        desec_acts = prob._desecrate_actions(rep_full, full_state)
+        self.assertTrue(any(name == "Collarbone (prefix) + Sinistral Necro" for name, _, _ in desec_acts))
+        for _name, _cost, trans in desec_acts:
+            self.assertAlmostEqual(sum(p for _, p in trans), 1.0, places=10)
+
+        # If all 3 prefixes on rep are fractured -> 0 full-side desecrate actions emitted
+        rep_frac = rep_full.clone()
+        for m in rep_frac.mods:
+            m.fractured = True
+        self.assertEqual(prob._desecrate_actions(rep_frac, full_state), [])
+
+        # End-to-end solve_mdp reaches goal from 3P/0S using Sinistral Necro (no annul allowed; previously INF!)
+        spec["base_cost"] = 50000.0
+        spec["targets"] = [
+            {"label": "Flat Attack", "side": "prefix", "families": ["phys_att", "fire_att", "cold_att", "ltng_att"], "max_tier": 3},
+        ]
+        solved = solve_mdp(spec, self.pool, prices, mc_rollouts=3000, seed=19)
+        self.assertLess(solved["expected_cost_ex"], 50000.0 + 3000.0)
+        self.assertTrue(any("Sinistral Necro" in row["action"] for row in solved["policy"]))
+        self.assertAlmostEqual(solved["mc_mean_ex"], solved["expected_cost_ex"], delta=150.0)
+
+    def test_patch_1_0_1_desecrate_echoes_cap_unrevealed_lord_omen_and_light_retry_necro_charge(self):
+        """1.0.1 op_desecrate parity: echoes capped <= 1; unrevealed_only pays & stores pool_omen for reveal;
+        light_retries does NOT charge Sinistral/Dextral Necromancy on retries when opposite side is already full (3/3)."""
+        prices = {
+            "Preserved Collarbone": 30.0,
+            "Omen of Sinistral Necromancy": 10.0,
+            "Omen of Dextral Necromancy": 10.0,
+            "Omen of the Sovereign": 40.0,
+            "Omen of Abyssal Echoes": 100.0,
+            "Omen of Light": 200.0,
+            "Orb of Annulment": 20.0,
+        }
+
+        # 1. echoes capped to <= 1: passing echoes=4 charges Echoes ONLY ONCE and rerolls at most once!
+        it_e = Item("Gold Ring", 82, self.pool)
+        it_e.rarity = "rare"
+        cr_e = Crafter({}, self.pool, None, prices, rng=random.Random(1))
+        self.assertTrue(cr_e.op_desecrate(it_e, {
+            "bone": "Preserved Collarbone",
+            "side": "suffix",
+            "prefer": ["not_a_real_family"],
+            "echoes": 4,
+        }))
+        # Bone (30) + 1x Echoes (100) = 130 (NOT 30 + 4*100 = 430!)
+        self.assertAlmostEqual(it_e.cost, 130.0, places=6)
+
+        # Verify probability with echoes=5 matches echoes=1 (1 - 0.25^2 = 0.9375, NOT 1 - 0.25^6 = 0.9998)
+        u_hits = 0
+        trials = 1500
+        cr_u = Crafter({}, self.pool, None, prices, rng=random.Random(55))
+        for _ in range(trials):
+            tmp = Item("Gold Ring", 82, self.pool)
+            tmp.rarity = "rare"
+            self.assertTrue(cr_u.op_desecrate(tmp, {
+                "bone": "Preserved Collarbone",
+                "side": "suffix",
+                "pool_omen": "Omen of the Sovereign",
+                "prefer": ["hyb_ltng_chaos"],
+                "echoes": 5,
+            }))
+            u_hits += tmp.mods[0].family == "hyb_ltng_chaos"
+            self.assertAlmostEqual(tmp.cost, 30.0 + 40.0 + 100.0, places=6)
+        self.assertAlmostEqual(u_hits / trials, 1.0 - 0.25 ** 2, delta=0.025)
+
+        # 2. unrevealed_only=True pays & persists pool_omen on the pending veil, and op_reveal_desecrate uses it!
+        for seed in range(15):
+            cr_ur = Crafter({}, self.pool, None, prices, rng=random.Random(seed))
+            it_ur = Item("Gold Ring", 82, self.pool)
+            it_ur.rarity = "rare"
+            self.assertTrue(cr_ur.op_desecrate(it_ur, {
+                "bone": "Preserved Collarbone",
+                "side": "prefix",
+                "omen": "Omen of Sinistral Necromancy",
+                "pool_omen": "Omen of the Liege",
+                "unrevealed_only": True,
+            }))
+            # Paid bone (30) + Sinistral Necro (10) + Liege (40 fallback -> check via explicit price)
+            self.assertTrue(any(m.family == "__unrevealed__" and "lord:amanamu" in m.tags for m in it_ur.mods))
+            cost_after_bone = it_ur.cost
+            # Amanamu has exactly 3 ring prefixes -> op_reveal_desecrate with NO pool argument hits preferred Amanamu mod 100%!
+            amanamu_pref = self.pool.desecrated["amanamu"]["prefix"][0][0]
+            self.assertTrue(cr_ur.op_reveal_desecrate(it_ur, {"prefer": [amanamu_pref]}))
+            self.assertEqual([m.family for m in it_ur.mods], [amanamu_pref])
+            self.assertTrue(it_ur.mods[0].desecrated and not it_ur.mods[0].unrevealed)
+            # No double-charge for bone/omen/pool_omen on reveal (0 echoes)
+            self.assertAlmostEqual(it_ur.cost, cost_after_bone, places=6)
+
+        # Verify exact pool_omen cost paid on unrevealed_only=True
+        it_pc = Item("Gold Ring", 82, self.pool)
+        it_pc.rarity = "rare"
+        cr_pc = Crafter({}, self.pool, None, prices, rng=random.Random(2))
+        self.assertTrue(cr_pc.op_desecrate(it_pc, {
+            "bone": "Preserved Collarbone",
+            "side": "suffix",
+            "omen": "Omen of Dextral Necromancy",
+            "pool_omen": "Omen of the Sovereign",
+            "unrevealed_only": True,
+        }))
+        self.assertAlmostEqual(it_pc.cost, 30.0 + 10.0 + 40.0, places=6)
+
+        # 3. light_retries > 0: on 3P/3S (opposite side full 3/3), Sinistral Necromancy is charged ONLY on attempt 0, NOT on retries!
+        it_3p3s = Item("Gold Ring", 82, self.pool)
+        it_3p3s.rarity = "rare"
+        it_3p3s.mods = [
+            Mod("life", "prefix", 3, 45, 80, "Life"),
+            Mod("mana", "prefix", 3, 45, 70, "Mana"),
+            Mod("evasion", "prefix", 3, 45, 90, "Evasion"),
+            Mod("fire_res", "suffix", 1, 82, 42, "Fire"),
+            Mod("cold_res", "suffix", 1, 82, 42, "Cold"),
+            Mod("ltng_res", "suffix", 1, 82, 42, "Ltng"),
+        ]
+        cr_lr = Crafter({}, self.pool, None, prices, rng=random.Random(3))
+        self.assertTrue(cr_lr.op_desecrate(it_3p3s, {
+            "bone": "Preserved Collarbone",
+            "omen": "Omen of Sinistral Necromancy",
+            "prefer": ["not_a_real_family"],
+            "light_retries": 3,
+        }))
+        # 4 bones (4*30=120) + 1x Sinistral Necro (10, attempt 0 only!) + 3x (Light 200 + Annul 20 = 660) = 790
+        self.assertAlmostEqual(it_3p3s.cost, 4 * 30.0 + 1 * 10.0 + 3 * (200.0 + 20.0), places=6)
+
+        # Contrast: on 3P/2S (opposite side STILL open 2/3), Sinistral Necromancy IS charged on all 4 attempts!
+        it_3p2s = Item("Gold Ring", 82, self.pool)
+        it_3p2s.rarity = "rare"
+        it_3p2s.mods = [
+            Mod("life", "prefix", 3, 45, 80, "Life"),
+            Mod("mana", "prefix", 3, 45, 70, "Mana"),
+            Mod("evasion", "prefix", 3, 45, 90, "Evasion"),
+            Mod("fire_res", "suffix", 1, 82, 42, "Fire"),
+            Mod("cold_res", "suffix", 1, 82, 42, "Cold"),
+        ]
+        self.assertTrue(cr_lr.op_desecrate(it_3p2s, {
+            "bone": "Preserved Collarbone",
+            "omen": "Omen of Sinistral Necromancy",
+            "prefer": ["not_a_real_family"],
+            "light_retries": 3,
+        }))
+        # 4 bones (120) + 4x Sinistral Necro (40) + 3x (Light 200 + Annul 20 = 660) = 820
+        self.assertAlmostEqual(it_3p2s.cost, 4 * (30.0 + 10.0) + 3 * (200.0 + 20.0), places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

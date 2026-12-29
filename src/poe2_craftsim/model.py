@@ -140,7 +140,8 @@ BLOODVIAL_RULES: dict[str, dict[str, Any]] = {
     },
     "Bloodvial of Sevira": {
         "slots": frozenset({"amulet", "belt"}),
-        "min_ilvl": 75,
+        "min_ilvl": 65,
+        "drop_level": 75,
         "mod_ilvl": 65,
         "bloodmark_tag": "conquerors_vampire_mod",
     },
@@ -809,6 +810,12 @@ class Item:
 
     def has_fractured(self) -> bool:
         return any(m.fractured for m in self.mods)
+
+    def has_fm_veiled(self) -> bool:
+        return any(
+            m.unrevealed and m.family in ("__forgemark__", "__sanguar_upgrade__", "__bloodmark__")
+            for m in self.mods
+        )
 
     def mod_tags(self) -> set[str]:
         out: set[str] = set()

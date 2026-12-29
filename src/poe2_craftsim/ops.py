@@ -11,6 +11,7 @@ from .model import (
     CURRENCY_MIN_ILVL,
     GNAWED_BONE_MAX_ILVL,
     OMEN_POOL,
+    REFINED_CATALYST_TAG_MAP,
     SANGUAR_ESSENCES,
     Item,
     Mod,
@@ -23,8 +24,9 @@ from .model import (
     classify_item_slot,
     evaluate_expr,
     is_sanguar_essence_eligible,
+    mod_groups,
 )
-from .well import Well
+from .well import CHOICES, Well, draw_offer
 
 
 class Crafter:
@@ -606,8 +608,19 @@ class Crafter:
             self.pay(it, bone, required=True)
             if omen:
                 self.pay(it, omen)
+            pool_omen = st.get("pool_omen")
+            if pool_omen:
+                self.pay(it, pool_omen)
+            v_tags: list[str] = []
+            if lord:
+                v_tags.append(f"lord:{lord}")
+            if pool_omen:
+                v_tags.append(f"pool_omen:{pool_omen}")
+            if min_ilvl > 0:
+                v_tags.append(f"min_ilvl:{min_ilvl}")
             it.mods.append(Mod(
                 "__unrevealed__", side, 0, 1, 0, "Unrevealed Desecrated Modifier",
+                tags=v_tags,
                 desecrated=True, unrevealed=True,
             ))
             return True
@@ -622,9 +635,11 @@ class Crafter:
 
         prefer, accept = st.get("prefer", []), st.get("accept")
         echoes, light_retries = int(st.get("echoes", 0)), int(st.get("light_retries", 0))
+        other_side = "suffix" if side == "prefix" else "prefix"
+        is_side_necro = ("Sinistral Necromancy" in omen) or ("Dextral Necromancy" in omen)
         for attempt in range(light_retries + 1):
             self.pay(it, bone, required=True)
-            if omen:
+            if omen and (attempt == 0 or not (is_side_necro and not it.open_side(other_side))):
                 self.pay(it, omen)
             if st.get("pool_omen"):
                 self.pay(it, st["pool_omen"])
@@ -641,6 +656,53 @@ class Crafter:
             self.pay(it, "Omen of Light")
             self.pay(it, "Orb of Annulment")
             it.remove(mod)
+        return True
+
+    def op_reveal_desecrate(self, it: Item, st: dict[str, Any]) -> bool:
+        """Open a pending unrevealed Desecrated modifier (`__unrevealed__`) at the Well of Souls.
+
+        Preserves any Lord omen (`pool_omen` / `lord`) and `min_ilvl` recorded on the pending veil
+        when `op_desecrate(unrevealed_only=True)` was applied.
+        """
+        if it.corrupted:
+            return False
+        mark = next(
+            (m for m in it.mods if m.family == "__unrevealed__" and m.desecrated and m.unrevealed),
+            None,
+        )
+        if mark is None:
+            return False
+        side = mark.side
+        stored_lord = next((t.split(":", 1)[1] for t in mark.tags if t.startswith("lord:")), None)
+        stored_pool_omen = next((t.split(":", 1)[1] for t in mark.tags if t.startswith("pool_omen:")), None)
+        stored_min_ilvl = next(
+            (int(t.split(":", 1)[1]) for t in mark.tags if t.startswith("min_ilvl:")),
+            0,
+        )
+        lord = (
+            st.get("pool")
+            or OMEN_POOL.get(st.get("pool_omen", ""))
+            or stored_lord
+            or (OMEN_POOL.get(stored_pool_omen) if stored_pool_omen else None)
+        )
+        min_ilvl = int(st["min_ilvl"]) if "min_ilvl" in st else stored_min_ilvl
+
+        it.remove(mark)
+        well = Well(it, side, lord, min_ilvl, self.family_exemption)
+        if not well:
+            it.mods.append(mark)
+            return False
+        self.estimates |= well.estimates() | it.estimates(well=True)
+
+        prefer = st.get("prefer", [])
+        echoes = int(st.get("echoes", 0))
+        pick, _ = self._reveal(it, well, prefer, echoes)
+        it.mods.append(Mod(
+            pick["family"], side, pick["tier"],
+            int(st.get("mod_ilvl", pick["ilvl"])),
+            self._r().randint(pick["lo"], pick["hi"]), pick["text"], pick["tags"],
+            desecrated=True, lo=pick["lo"], hi=pick["hi"],
+        ))
         return True
 
     def _necromancy_side(self, it: Item, omen: str) -> str:
@@ -668,30 +730,61 @@ class Crafter:
         it.remove(gone)
         return gone
 
+    def _find_preferred(self, offer: list[dict[str, Any]], prefer: list[Any]) -> dict[str, Any] | None:
+        for wish in prefer:
+            family, max_tier = (wish.get("family"), wish.get("max_tier")) if isinstance(wish, dict) else (wish, None)
+            matches = [o for o in offer if o["family"] == family and (max_tier is None or o["tier"] <= max_tier)]
+            if matches:
+                return min(matches, key=lambda o: (o["tier"] if o["tier"] > 0 else 99, -o["hi"]))
+        return None
+
+    def _pick_from_offer(self, offer: list[dict[str, Any]], prefer: list[Any]) -> tuple[dict[str, Any], bool]:
+        best = self._find_preferred(offer, prefer)
+        if best is not None:
+            return best, True
+        return self._r().choice(offer), False
+
     def _reveal(self, it: Item, well: Well, prefer: list[Any], echoes: int) -> tuple[dict[str, Any], bool]:
         """Open the Well of Souls and take one mod; returns it and whether it was a preferred one.
 
-        The first Abyssal Echoes must be active before opening, so it is spent even when no reroll is needed.
+        In PoE 2 1.0.1 at most 1 `Omen of Abyssal Echoes` reroll is permitted per reveal, and it
+        must be active before opening so it is spent even when no reroll is needed.
         """
+        echoes = min(max(int(echoes), 0), 1)
         if echoes > 0:
             self.pay(it, "Omen of Abyssal Echoes")
-        for reroll in range(echoes + 1):
-            if reroll > 1:
-                self.pay(it, "Omen of Abyssal Echoes")
+        offer: list[dict[str, Any]] = []
+        for _ in range(echoes + 1):
             offer = well.draw(self.rng)
-            for wish in prefer:
-                family, max_tier = (wish.get("family"), wish.get("max_tier")) if isinstance(wish, dict) else (wish, None)
-                matches = [o for o in offer if o["family"] == family and (max_tier is None or o["tier"] <= max_tier)]
-                if matches:
-                    return min(matches, key=lambda o: (o["tier"] if o["tier"] > 0 else 99, -o["hi"])), True
+            best = self._find_preferred(offer, prefer)
+            if best is not None:
+                return best, True
         return self._r().choice(offer), False
 
     def op_catalyst(self, it: Item, st: dict[str, Any]) -> bool:
-        """Apply Catalysts using exact Craft-of-Exile ilvl quality gain (or explicit `per_use`)."""
+        """Apply Catalysts using exact Craft-of-Exile ilvl quality gain (or explicit `per_use`).
+
+        Enforces PoE 2 1.0.1 slot separation:
+        - `REFINED_CATALYST_TAG_MAP` (`Refined ... Catalyst`): Jewels ONLY.
+        - `CATALYST_TAG_MAP` (standard Breach Catalysts): Rings & Amulets ONLY.
+        """
         if it.corrupted:
             return False
         name = st["name"]
-        tag = st.get("tag") or CATALYST_TAG_MAP.get(name)
+        slot = (
+            classify_item_slot(it.base)
+            or classify_item_slot(st.get("slot"))
+            or classify_item_slot(self.pool.raw.get("slot"))
+        )
+        is_refined = name in REFINED_CATALYST_TAG_MAP or name.lower().startswith("refined ")
+        if is_refined:
+            if slot != "jewel":
+                return False
+            tag = st.get("tag") or REFINED_CATALYST_TAG_MAP.get(name)
+        else:
+            if slot not in ("ring", "amulet"):
+                return False
+            tag = st.get("tag") or CATALYST_TAG_MAP.get(name)
         if not tag:
             raise SystemExit(f"catalyst step needs 'tag' for {name!r}")
         if it.quality_tag and it.quality_tag != tag:
@@ -719,11 +812,19 @@ class Crafter:
         return applied
 
     def op_fracture(self, it: Item, st: dict[str, Any]) -> bool:
-        """PoE 2 1.0 Fracturing Orb: requires uncorrupted, non-fractured Rare with
+        """PoE 2 1.0.1 Fracturing Orb: requires uncorrupted, non-fractured Rare with
         >= 4 fracturable (non-desecrated, non-unrevealed) explicit mods.
         Desecrated modifiers cannot be fractured and do not count toward the 4-mod gate.
+        Strictly blocked on Jewels and on items holding an unrevealed Forgemark/Bloodmark.
         """
-        if it.corrupted or it.rarity != "rare" or it.has_fractured():
+        if it.corrupted or it.rarity != "rare" or it.has_fractured() or it.has_fm_veiled():
+            return False
+        slot = (
+            classify_item_slot(it.base)
+            or classify_item_slot(st.get("slot"))
+            or classify_item_slot(self.pool.raw.get("slot"))
+        )
+        if slot == "jewel":
             return False
         cands = [m for m in it.mods if not m.fractured and not m.desecrated and not m.unrevealed]
         if len(cands) < 4:
@@ -965,15 +1066,86 @@ class Crafter:
             ))
             return True
 
-        rolled = self._roll(
-            it,
-            side=target_side,
-            min_ilvl=min_ilvl,
-        )
+        rolled = self._roll_forgemark_choice(it, target_side, min_ilvl, st.get("prefer") or [])
         if rolled is None:
+            it.mods.append(chosen)
             return False
-        rolled.fractured = True
         return True
+
+    def _roll_forgemark_choice(
+        self, it: Item, side: str, min_ilvl: int, prefer: list[Any]
+    ) -> Mod | None:
+        """Reveal a Forgemark at the Reforging Bench: draw up to 3 distinct mod-group options
+        without replacement, select the best match for `prefer`, and lock it as Fractured."""
+        self.estimates |= it.estimates()
+        cands = it.candidates(side, min_ilvl=min_ilvl, family_exemption=self.family_exemption)
+        if not cands:
+            return None
+        entries = [
+            {
+                "family": fam["family"],
+                "group": fam.get("group") or fam["family"],
+                "side": side,
+                "tier": t[0],
+                "ilvl": t[1],
+                "lo": t[2],
+                "hi": t[3],
+                "text": fam["text"],
+                "tags": list(fam.get("tags", [])),
+                "weight": float(w),
+            }
+            for fam, t, w in cands
+        ]
+        offer = draw_offer(entries, k=CHOICES, rng=self.rng)
+        if not offer:
+            return None
+        pick, _ = self._pick_from_offer(offer, prefer)
+        lo, hi = int(pick["lo"]), int(pick["hi"])
+        val = self._r().randint(min(lo, hi), max(lo, hi))
+        m = Mod(
+            pick["family"],
+            side,
+            int(pick["tier"]),
+            int(pick["ilvl"]),
+            val,
+            pick["text"],
+            pick["tags"],
+            fractured=True,
+            lo=min(lo, hi),
+            hi=max(lo, hi),
+        )
+        it.mods.append(m)
+        return m
+
+    def _filter_bloodmarks(
+        self,
+        it: Item,
+        pool_bms: list[dict[str, Any]],
+        bm_tag: str | None,
+        held_families: set[str],
+    ) -> list[dict[str, Any]]:
+        """Filter bloodmarks by item level, Conquerors faction tag, and mod-group exclusions."""
+        elig = [b for b in pool_bms if int(b.get("ilvl", 65)) <= it.ilvl]
+        if bm_tag:
+            tagged = [b for b in elig if bm_tag in (b.get("tags") or ())]
+            if tagged:
+                elig = tagged
+            elif any(
+                any(str(t).startswith("conquerors_") for t in (b.get("tags") or ()))
+                for b in elig
+            ):
+                return []
+        excluded = self.pool.excluded_by(held_families)
+        held_groups: frozenset[str] = frozenset().union(*(self.pool.groups_of(f) for f in held_families))
+        out: list[dict[str, Any]] = []
+        for b in elig:
+            fam = str(b.get("family") or "")
+            if fam and fam in excluded:
+                continue
+            if held_groups and not mod_groups({"family": fam or str(b.get("text") or ""), **b}).isdisjoint(held_groups):
+                continue
+            out.append(b)
+        return out
 
     def op_reveal_forgemark(self, it: Item, st: dict[str, Any]) -> bool:
         """Open all pending unrevealed Forgemarks, Upgrading Forgemarks, and Bloodmarks
@@ -981,6 +1153,8 @@ class Crafter:
 
         In PoE 2 1.0 / 1.0.1 you can stack multiple Forgemarks (+ up to 1 Bloodvial) onto
         distinct mods before clicking Reveal once, locking all pending veils as Fractured.
+        Each Forgemark or Bloodmark veil resolves via its own 3-option distinct-family draw
+        (excluding families already present on the item).
         """
         if it.corrupted:
             return False
@@ -990,6 +1164,7 @@ class Crafter:
         ]
         if not marks:
             return False
+        prefer = st.get("prefer") or []
         revealed_any = False
         for mark in marks:
             target_side = mark.side
@@ -1009,15 +1184,11 @@ class Crafter:
             if mark.family == "__bloodmark__":
                 bm_tag = next((t for t in mark.tags if t.startswith("conquerors_")), None)
                 pool_bms = st.get("candidates") or self.pool.raw.get("bloodmarks") or []
-                elig_bms = [b for b in pool_bms if int(b.get("ilvl", 65)) <= it.ilvl]
-                if bm_tag:
-                    tagged = [b for b in elig_bms if bm_tag in (b.get("tags") or ())]
-                    if tagged:
-                        elig_bms = tagged
                 it.remove(mark)
+                elig_bms = self._filter_bloodmarks(it, pool_bms, bm_tag, it.families())
                 if not elig_bms:
                     continue
-                picked = self._pick_bloodmark(elig_bms)
+                picked = self._pick_bloodmark(elig_bms, prefer)
                 lo, hi = int(picked.get("lo", 1)), int(picked.get("hi", 1))
                 val = self._r().randint(min(lo, hi), max(lo, hi))
                 bm_tags = list(dict.fromkeys(["bloodmark", *(picked.get("tags") or ())]))
@@ -1035,34 +1206,50 @@ class Crafter:
                 ))
                 revealed_any = True
                 continue
-            min_ilvl = int(st.get("min_ilvl", mark.ilvl or 35))
+            min_ilvl = int(st["min_ilvl"]) if "min_ilvl" in st else int(mark.ilvl)
             it.remove(mark)
-            rolled = self._roll(
-            it,
-                side=target_side,
-                min_ilvl=min_ilvl,
-            )
+            rolled = self._roll_forgemark_choice(it, target_side, min_ilvl, prefer)
             if rolled is None:
                 continue
-            rolled.fractured = True
             revealed_any = True
         return revealed_any
 
-    def _pick_bloodmark(self, options: list[dict[str, Any]]) -> dict[str, Any]:
-        if len(options) > 1 and any((b.get("weight") or 0) <= 1 for b in options):  # 1 is a placeholder
+    def _pick_bloodmark(
+        self, options: list[dict[str, Any]], prefer: list[Any] | None = None
+    ) -> dict[str, Any]:
+        """Draw up to 3 distinct mod-group Bloodmark options at the Reforging Bench and pick best matching `prefer`."""
+        entries = [
+            {
+                **b,
+                "family": str(b.get("family", "bloodmark")),
+                "group": b.get("group") or b.get("family") or b.get("text") or f"__bm_{i}",
+                "tier": int(b.get("tier", 1)),
+                "hi": int(b.get("hi", 1)),
+                "weight": float(b.get("weight") or HIDDEN_WEIGHT),
+            }
+            for i, b in enumerate(options)
+        ]
+        groups = {mod_groups(e) for e in entries}
+        # With 3 Reforging Bench choices for <= 3 distinct single-entry groups, all options are shown.
+        if len(entries) > min(len(groups), CHOICES) and any(
+            (b.get("weight") or 0) <= 1 or b.get("weight_known") is False for b in options
+        ):  # 1 is a placeholder
             self.estimates.add("hidden_weights")
-        return self._r().choices(options, weights=[b.get("weight") or HIDDEN_WEIGHT for b in options])[0]
+        offer = draw_offer(entries, k=CHOICES, rng=self.rng)
+        pick, _ = self._pick_from_offer(offer, prefer or [])
+        return pick
 
     def op_bloodvial(self, it: Item, st: dict[str, Any]) -> bool:
         """PoE 2 1.0.1 Bloodvial (`Bloodvial of Eldra / Rithva / Sevira / Komaki`, `Bloodstone of Sevira`).
 
         Replaces a chosen non-fractured Suffix with a **Fractured** Bloodmark modifier from the
-        slot's Bloodmark pool (or stacks an unrevealed Bloodmark veil via `unrevealed_only=True`
-        to reveal alongside Forgemarks via `op_reveal_forgemark`, max 1 Bloodmark per item).
+        slot's Bloodmark pool via a 3-option distinct-family Reforging Bench reveal (or stacks an
+        unrevealed Bloodmark veil via `unrevealed_only=True` to reveal alongside Forgemarks via
+        `op_reveal_forgemark`, max 1 Bloodmark per item).
         Enforces PoE 2 1.0.1 slot eligibility, bloodmark faction tags, and item-level gates:
         - `Bloodvial of Eldra` (`ilvl >= 65`): Helmet, Boots, Gloves, Body Armour, Shield, Focus, Buckler.
         - `Bloodvial of Rithva` (`ilvl >= 65`): Amulets & Rings (`conquerors_maraketh_mod`).
-        - `Bloodvial of Sevira` (`ilvl >= 75`): Amulets & Belts (`conquerors_vampire_mod`).
+        - `Bloodvial of Sevira` (`ilvl >= 65`, drop level 75): Amulets & Belts (`conquerors_vampire_mod`).
         - `Bloodvial of Komaki` (`ilvl >= 65`): Weapons incl. Sceptres (`conquerors_karui_mod`).
         - `Bloodstone of Sevira` (`ilvl >= 0`): Jewels (`conquerors_vampire_jewel_mod`).
         """
@@ -1074,7 +1261,7 @@ class Crafter:
             return False
         name = st.get("name") or st.get("bloodvial") or "Bloodvial of Eldra"
         rule = _resolve_bloodvial_rule(name)
-        req_ilvl = int(rule["min_ilvl"]) if rule is not None else (75 if "Sevira" in name else 65)
+        req_ilvl = int(rule["min_ilvl"]) if rule is not None else 65
         if it.ilvl < req_ilvl:
             return False
 
@@ -1087,22 +1274,6 @@ class Crafter:
             )
             if slot is not None and slot not in rule["slots"]:
                 return False
-
-        pool_bms = st.get("candidates") or self.pool.raw.get("bloodmarks") or []
-        elig_bms = [b for b in pool_bms if int(b.get("ilvl", 65)) <= it.ilvl]
-        bm_tag = rule.get("bloodmark_tag") if rule is not None else None
-        if bm_tag:
-            tagged = [b for b in elig_bms if bm_tag in (b.get("tags") or ())]
-            if tagged:
-                elig_bms = tagged
-            elif any(
-                any(str(t).startswith("conquerors_") for t in (b.get("tags") or ()))
-                for b in elig_bms
-            ):
-                # Pool has conquerors_* faction-tagged bloodmarks, none matching this Bloodvial
-                return False
-        if not elig_bms:
-            return False
 
         target_fams = st.get("target_families") or ([st["target_family"]] if st.get("target_family") else None)
         keep_fams = set(st.get("keep_families") or [])
@@ -1117,6 +1288,13 @@ class Crafter:
         if not suffixes:
             return False
         chosen = suffixes[0] if target_fams else self._r().choice(suffixes)
+
+        pool_bms = st.get("candidates") or self.pool.raw.get("bloodmarks") or []
+        bm_tag = rule.get("bloodmark_tag") if rule is not None else None
+        kept_families = {m.family for m in it.mods if m is not chosen and not m.unrevealed}
+        elig_bms = self._filter_bloodmarks(it, pool_bms, bm_tag, kept_families)
+        if not elig_bms:
+            return False
 
         self.pay(it, name)
         it.remove(chosen)
@@ -1133,7 +1311,7 @@ class Crafter:
                 unrevealed=True,
             ))
             return True
-        picked = self._pick_bloodmark(elig_bms)
+        picked = self._pick_bloodmark(elig_bms, st.get("prefer"))
         lo, hi = int(picked.get("lo", 1)), int(picked.get("hi", 1))
         val = self._r().randint(min(lo, hi), max(lo, hi))
         bm_tags = list(dict.fromkeys(["bloodmark", *(picked.get("tags") or ())]))
