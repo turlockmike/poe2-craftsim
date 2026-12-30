@@ -813,11 +813,19 @@ class Crafter:
 
     def op_fracture(self, it: Item, st: dict[str, Any]) -> bool:
         """PoE 2 1.0.1 Fracturing Orb: requires uncorrupted, non-fractured Rare with
-        >= 4 fracturable (non-desecrated, non-unrevealed) explicit mods.
-        Desecrated modifiers cannot be fractured and do not count toward the 4-mod gate.
-        Strictly blocked on Jewels and on items holding an unrevealed Forgemark/Bloodmark.
+        >= 4 fracturable (non-desecrated, non-forgemark-veiled, non-unrevealed) explicit mods.
+        Desecrated and unrevealed Forgemark/Bloodmark modifiers cannot be fractured and do not
+        count toward the 4-mod gate. Strictly blocked on Jewels.
+
+        On an unfractured Rare holding K >= 1 unrevealed Forgemark/Bloodmark mods:
+        - If >= 4 other fracturable explicit mods exist (e.g. 6-mod item with 2 unrevealed Hides
+          -> 4 fracturable mods), Fracturing Orb is legal and selects uniformly across ONLY those
+          revealed fracturable mods; a subsequent Reforging Bench Reveal (`op_reveal_forgemark`)
+          still reveals and fractures the pending Forgemark(s) too (yielding 2-3+ Fractured mods).
+        - If < 4 fracturable explicit mods exist (e.g. 4-mod item with 1 unrevealed Hide -> 3
+          fracturable mods), Fracturing Orb is blocked.
         """
-        if it.corrupted or it.rarity != "rare" or it.has_fractured() or it.has_fm_veiled():
+        if it.corrupted or it.rarity != "rare" or it.has_fractured():
             return False
         slot = (
             classify_item_slot(it.base)
@@ -826,7 +834,13 @@ class Crafter:
         )
         if slot == "jewel":
             return False
-        cands = [m for m in it.mods if not m.fractured and not m.desecrated and not m.unrevealed]
+        cands = [
+            m for m in it.mods
+            if not m.fractured
+            and not m.desecrated
+            and not m.unrevealed
+            and m.family not in ("__forgemark__", "__sanguar_upgrade__", "__bloodmark__")
+        ]
         if len(cands) < 4:
             return False
         self.pay(it, "Fracturing Orb")

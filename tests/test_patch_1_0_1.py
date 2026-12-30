@@ -782,7 +782,8 @@ class Patch101Tests(RingPoolTestCase):
             self.assertEqual(it65.mods[0].family, "bm_vamp")
             self.assertTrue(it65.mods[0].fractured)
 
-        # 2. op_fracture strictly blocked on Jewels (even with 4 explicit mods!) & on items holding unrevealed Forgemark/Bloodmark
+        # 2. op_fracture strictly blocked on Jewels (even with 4 explicit mods!) and when
+        #    unrevealed Forgemark/Bloodmark mods leave < 4 fracturable explicit mods
         for jewel_base in ("Ruby Jewel", "Sapphire Jewel", "Time-Lost Diamond"):
             it_j = Item(jewel_base, 82, bm_pool)
             it_j.rarity = "rare"
@@ -796,7 +797,8 @@ class Patch101Tests(RingPoolTestCase):
             self.assertEqual(it_j.cost, 0.0)
             self.assertFalse(it_j.has_fractured())
 
-        # Unrevealed Forgemark, Bloodmark, or Sanguar Upgrade blocks Fracturing Orb even with 4 other fracturable mods
+        # 4-mod item with 3 revealed explicit mods + 1 unrevealed Forgemark/Bloodmark/Sanguar Upgrade
+        # -> only 3 fracturable mods -> Fracturing Orb is BLOCKED (0 cost, unfractured).
         for veil_fam in ("__forgemark__", "__bloodmark__", "__sanguar_upgrade__"):
             it_v = Item("Gold Ring", 82, self.pool)
             it_v.rarity = "rare"
@@ -804,7 +806,6 @@ class Patch101Tests(RingPoolTestCase):
                 Mod("life", "prefix", 1, 54, 120, "Life"),
                 Mod("mana", "prefix", 1, 75, 110, "Mana"),
                 Mod("fire_res", "suffix", 1, 82, 42, "Fire"),
-                Mod("cold_res", "suffix", 1, 82, 42, "Cold"),
                 Mod(veil_fam, "suffix", 0, 35, 0, "Unrevealed Veil", unrevealed=True),
             ]
             self.assertTrue(it_v.has_fm_veiled())
@@ -1079,6 +1080,157 @@ class Patch101Tests(RingPoolTestCase):
         }))
         # 4 bones (120) + 4x Sinistral Necro (40) + 3x (Light 200 + Annul 20 = 660) = 820
         self.assertAlmostEqual(it_3p2s.cost, 4 * (30.0 + 10.0) + 3 * (200.0 + 20.0), places=6)
+
+    def test_patch_1_0_1_fracture_with_unrevealed_forgemarks(self):
+        """1.0.1: Unrevealed Forgemarks/Bloodmarks do NOT count toward Fracturing Orb's >=4 fracturable-mod gate.
+        - 6-mod Rare with 2 unrevealed Hides -> 4 fracturable mods -> legal 1/4 across ONLY the 4 revealed mods;
+          subsequent Reforging Bench reveal still locks both Hides -> 3 simultaneous Fractured mods!
+        - 4-mod Rare with 1 unrevealed Hide -> 3 fracturable mods -> BLOCKED (0 cost).
+        """
+        boots_pool = Pool({
+            "prefixes": [
+                {"family": f"p{i}", "group": f"P{i}", "text": f"P{i} #", "tags": [], "tiers": [[1, 60, 10, 20, 1000]]}
+                for i in range(6)
+            ],
+            "suffixes": [
+                {"family": f"s{i}", "group": f"S{i}", "text": f"S{i} #", "tags": [], "tiers": [[1, 60, 10, 20, 1000]]}
+                for i in range(6)
+            ],
+        })
+        prices = {
+            "Incurable Hide": 55.0,
+            "Auric Gold": 55.0,
+            "Bloodvial of Rithva": 50.0,
+            "Fracturing Orb": 150.0,
+        }
+
+        # 1. Blocked: 4-mod Rare with 1 unrevealed Hide (3 revealed + 1 veiled = 3 fracturable < 4)
+        cr_blk = Crafter({}, boots_pool, None, prices, rng=random.Random(11))
+        it_4m = Item("Bound Sandals", 82, boots_pool)
+        it_4m.rarity = "rare"
+        it_4m.mods = [
+            Mod("p0", "prefix", 1, 60, 15, "P0"),
+            Mod("p1", "prefix", 1, 60, 15, "P1"),
+            Mod("s0", "suffix", 1, 60, 15, "S0"),
+            Mod("s1", "suffix", 1, 60, 15, "S1"),
+        ]
+        self.assertTrue(cr_blk.op_forgemark(it_4m, {"name": "Incurable Hide", "target_family": "s1", "unrevealed_only": True}))
+        cost_before = it_4m.cost
+        self.assertFalse(cr_blk.op_fracture(it_4m, {}))
+        self.assertAlmostEqual(it_4m.cost, cost_before, places=6)
+        self.assertFalse(it_4m.has_fractured())
+
+        # Also blocked: 5-mod Rare with 2 unrevealed Hides (3 revealed + 2 veiled = 3 fracturable < 4)
+        it_5m_2h = it_4m.clone()
+        it_5m_2h.mods.append(Mod("s2", "suffix", 1, 60, 15, "S2"))
+        self.assertTrue(cr_blk.op_forgemark(it_5m_2h, {"name": "Incurable Hide", "target_family": "s2", "unrevealed_only": True}))
+        self.assertFalse(cr_blk.op_fracture(it_5m_2h, {}))
+        self.assertFalse(it_5m_2h.has_fractured())
+
+        # 2. Legal: 6-mod Rare with 2 unrevealed Hides -> 4 fracturable mods -> exact 1/4 uniform odds
+        #    across ONLY the 4 revealed explicit mods, NEVER hitting either unrevealed Hide;
+        #    subsequent Reforging Bench reveal locks both Hides -> 3 simultaneous Fractured mods!
+        base_6m = Item("Bound Sandals", 82, boots_pool)
+        base_6m.rarity = "rare"
+        base_6m.mods = [
+            Mod("p0", "prefix", 1, 60, 15, "P0"),
+            Mod("p1", "prefix", 1, 60, 15, "P1"),
+            Mod("p2", "prefix", 1, 60, 15, "P2"),
+            Mod("s0", "suffix", 1, 60, 15, "S0"),
+            Mod("s1", "suffix", 1, 60, 15, "S1"),
+            Mod("s2", "suffix", 1, 60, 15, "S2"),
+        ]
+        cr_setup = Crafter({}, boots_pool, None, prices, rng=random.Random(12))
+        self.assertTrue(cr_setup.op_forgemark(base_6m, {"name": "Incurable Hide", "target_family": "p2", "unrevealed_only": True}))
+        self.assertTrue(cr_setup.op_forgemark(base_6m, {"name": "Incurable Hide", "target_family": "s2", "unrevealed_only": True}))
+        self.assertEqual(len(base_6m.mods), 6)
+        self.assertEqual(len([m for m in base_6m.mods if m.unrevealed]), 2)
+
+        revealed_fams = ("p0", "p1", "s0", "s1")
+        hit_counts = dict.fromkeys(revealed_fams, 0)
+        trials = 2000
+        cr_mc = Crafter({}, boots_pool, None, prices, rng=random.Random(2026))
+        for _ in range(trials):
+            it_try = base_6m.clone()
+            self.assertTrue(cr_mc.op_fracture(it_try, {}))
+            frac = [m for m in it_try.mods if m.fractured]
+            self.assertEqual(len(frac), 1)
+            self.assertFalse(frac[0].unrevealed)
+            self.assertIn(frac[0].family, hit_counts)
+            hit_counts[frac[0].family] += 1
+        for fam, cnt in hit_counts.items():
+            self.assertAlmostEqual(cnt / trials, 0.25, delta=0.03, msg=f"uniform 1/4 for {fam}")
+
+        # Full workflow: Fracturing Orb -> Reforging Bench reveal yields 3 simultaneous Fractured mods
+        it_full = base_6m.clone()
+        cr_full = Crafter({}, boots_pool, None, prices, rng=random.Random(77))
+        self.assertTrue(cr_full.op_fracture(it_full, {}))
+        self.assertEqual(len([m for m in it_full.mods if m.fractured]), 1)
+        # Item is now fractured -> cannot stack more Forgemarks or Fracture again
+        self.assertFalse(cr_full.op_forgemark(it_full, {"name": "Incurable Hide"}))
+        self.assertFalse(cr_full.op_fracture(it_full, {}))
+        # Pending unrevealed Hides STILL reveal and fracture at the Reforging Bench -> 3 Fractured mods!
+        self.assertTrue(cr_full.op_reveal_forgemark(it_full, {}))
+        self.assertFalse(it_full.has_fm_veiled())
+        self.assertEqual(len(it_full.mods), 6)
+        self.assertEqual(len([m for m in it_full.mods if m.fractured]), 3)
+        self.assertEqual(len({m.family for m in it_full.mods}), 6)
+
+        # 3. Legal: 5-mod Rare with 4 revealed explicit mods + 1 unrevealed Bloodmark -> Fracture + Reveal = 2 Fractured mods
+        it_bm = Item("Gold Ring", 82, self.pool)
+        it_bm.rarity = "rare"
+        it_bm.mods = [
+            Mod("life", "prefix", 1, 54, 120, "Life"),
+            Mod("mana", "prefix", 1, 75, 110, "Mana"),
+            Mod("fire_res", "suffix", 1, 82, 42, "Fire"),
+            Mod("cold_res", "suffix", 1, 82, 42, "Cold"),
+            Mod("ltng_res", "suffix", 1, 82, 42, "Ltng"),
+        ]
+        cr_ring = Crafter({}, self.pool, None, prices, rng=random.Random(88))
+        self.assertTrue(cr_ring.op_bloodvial(it_bm, {"name": "Bloodvial of Rithva", "target_family": "ltng_res", "unrevealed_only": True}))
+        self.assertTrue(cr_ring.op_fracture(it_bm, {}))
+        self.assertTrue(cr_ring.op_reveal_forgemark(it_bm, {}))
+        self.assertEqual(len([m for m in it_bm.mods if m.fractured]), 2)
+        self.assertTrue(any("bloodmark" in m.tags and m.fractured for m in it_bm.mods))
+
+    def test_patch_1_0_1_magic_orb_of_alchemy_parity(self):
+        """1.0.1: Orb of Alchemy upgrades Normal OR Magic items (1-mod or 2-mod, unfractured or fractured) to a 4-mod Rare."""
+        prices = {
+            "Orb of Alchemy": 8.0,
+            "Omen of Sinistral Alchemy": 5.0,
+            "Omen of Dextral Alchemy": 5.0,
+        }
+        cr = Crafter({}, self.pool, None, prices, rng=random.Random(31))
+
+        # 1. Plain unfractured 1-mod and 2-mod Magic items -> 4-mod Rare
+        for mods in (
+            [Mod("life", "prefix", 3, 38, 80, "Life")],
+            [Mod("life", "prefix", 3, 38, 80, "Life"), Mod("fire_res", "suffix", 3, 50, 32, "Fire")],
+        ):
+            it = Item("Gold Ring", 82, self.pool)
+            it.rarity = "magic"
+            it.mods = list(mods)
+            self.assertTrue(cr.op_alchemy(it, {}))
+            self.assertEqual(it.rarity, "rare")
+            self.assertEqual(it.nmods(), 4)
+            self.assertAlmostEqual(it.cost, 8.0, places=6)
+
+        # 2. Magic + Dextral Alchemy -> 1P / 3S 4-mod Rare
+        it_dex = Item("Gold Ring", 82, self.pool)
+        it_dex.rarity = "magic"
+        it_dex.mods = [Mod("life", "prefix", 3, 38, 80, "Life")]
+        self.assertTrue(cr.op_alchemy(it_dex, {"side": "suffix"}))
+        self.assertEqual(it_dex.rarity, "rare")
+        self.assertEqual(len(it_dex.side("prefix")), 1)
+        self.assertEqual(len(it_dex.side("suffix")), 3)
+        self.assertAlmostEqual(it_dex.cost, 13.0, places=6)
+
+        # 3. Rare item -> blocked (0 cost)
+        it_rare = Item("Gold Ring", 82, self.pool)
+        it_rare.rarity = "rare"
+        it_rare.mods = [Mod("life", "prefix", 1, 54, 120, "Life")]
+        self.assertFalse(cr.op_alchemy(it_rare, {}))
+        self.assertEqual(it_rare.cost, 0.0)
 
 
 if __name__ == "__main__":
