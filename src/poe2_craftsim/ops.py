@@ -1,6 +1,7 @@
 """PoE 2 (1.0) crafting action engine for single crafts and batch profit funnels."""
 from __future__ import annotations
 
+import math
 import random
 import warnings
 from typing import Any
@@ -352,7 +353,13 @@ class Crafter:
         mi = self._grade_min_ilvl(grade)
         if mi > 0 and it.ilvl < mi:
             return False
+        omen_str = st.get("omen") or ""
         side = st.get("side")
+        if not side:
+            if "Sinistral" in omen_str:
+                side = "prefix"
+            elif "Dextral" in omen_str:
+                side = "suffix"
         whittle = bool(st.get("whittle", False))
 
         pool = [m for m in it.mods if not m.fractured]
@@ -388,8 +395,14 @@ class Crafter:
         `desecrated_only=True` (Omen of Light), and `count=2` (Greater Annulment)."""
         if it.corrupted:
             return False
+        omen_str = st.get("omen") or ""
         side = st.get("side")
-        desecrated_only = bool(st.get("desecrated_only", False) or st.get("omen") == "Omen of Light")
+        if not side:
+            if "Sinistral" in omen_str:
+                side = "prefix"
+            elif "Dextral" in omen_str:
+                side = "suffix"
+        desecrated_only = bool(st.get("desecrated_only", False) or omen_str == "Omen of Light")
         count = int(st.get("count", 1))
 
         pool = [m for m in it.mods if not m.fractured]
@@ -519,7 +532,14 @@ class Crafter:
         # Perfect / Corrupted / Sanguar Essence / Alloy (Rare swap)
         if it.rarity != "rare" or it.has_crafted():
             return False
-        remove_side = st.get("remove_side") or st.get("side")
+        omen_str = st.get("omen") or ""
+        explicit_side = st.get("remove_side") or st.get("side")
+        if not explicit_side:
+            if "Sinistral" in omen_str:
+                explicit_side = "prefix"
+            elif "Dextral" in omen_str:
+                explicit_side = "suffix"
+        remove_side = explicit_side
         if remove_side is None and not it.open_side(target_side):
             remove_side = target_side
         if not it.open_side(target_side) and remove_side != target_side:
@@ -537,9 +557,8 @@ class Crafter:
                 return False
 
         self.pay(it, name, required=True)
-        if st.get("remove_side") or st.get("side"):
-            rs = st.get("remove_side") or st.get("side")
-            omen = "Omen of Sinistral Crystallisation" if rs == "prefix" else "Omen of Dextral Crystallisation"
+        if explicit_side:
+            omen = "Omen of Sinistral Crystallisation" if explicit_side == "prefix" else "Omen of Dextral Crystallisation"
             self.pay(it, omen)
 
         gone = self._r().choice(rem_pool)
@@ -794,7 +813,7 @@ class Crafter:
         target_q = float(st.get("target", it.max_quality))
         target_q = min(target_q, float(it.max_quality))
         until_cap = bool(st.get("until_cap", "uses" not in st))
-        max_uses = int(st.get("uses", 50 if until_cap else 1))
+        max_uses = int(st.get("uses", max(60, int(math.ceil(target_q))) if until_cap else 1))
         per_override = st.get("per_use", self.recipe.get("catalyst_per_use"))
 
         applied = False
@@ -988,7 +1007,7 @@ class Crafter:
         """
         if it.corrupted or it.rarity != "rare":
             return False
-        if any(m.fractured for m in it.mods):
+        if it.has_fractured():
             return False
         name = st.get("name") or st.get("forgemark") or "Incurable Hide"
         rule = _resolve_forgemark_rule(name)
@@ -1269,9 +1288,7 @@ class Crafter:
         """
         if it.corrupted or it.rarity != "rare":
             return False
-        if any(m.fractured for m in it.mods):
-            return False
-        if any(m.family == "__bloodmark__" for m in it.mods):
+        if it.has_fractured() or it.has_bloodmark():
             return False
         name = st.get("name") or st.get("bloodvial") or "Bloodvial of Eldra"
         rule = _resolve_bloodvial_rule(name)

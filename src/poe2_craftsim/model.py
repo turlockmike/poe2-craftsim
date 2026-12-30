@@ -443,6 +443,29 @@ def catalyst_scaled(value: float, quality: float, has_tag: bool) -> int:
     return int(math.floor(value * (100.0 + quality) / 100.0 + 1e-9))
 
 
+def catalyst_quality_breakpoint(base_value: int, target_value: int) -> int:
+    """Minimum integer catalyst quality % needed for `catalyst_scaled(base_value, Q, True) >= target_value`.
+
+    Derived directly from PoE 2's integer-floor scaling `floor(val * (100 + Q) / 100)`:
+    e.g. `+3 -> +4` requires `ceil(400 / 3) - 100 = 34%`, and `+2 -> +3` requires `50%`.
+    """
+    base = int(base_value)
+    target = int(target_value)
+    if base <= 0:
+        raise ValueError(f"base_value must be positive, got {base_value!r}")
+    if target <= base:
+        return 0
+    return (target * 100 + base - 1) // base - 100
+
+
+def catalyst_expected_uses(ilvl: int, target_quality: float, current_quality: float = 0.0) -> int:
+    """Expected number of catalysts needed to raise quality from `current_quality` to `target_quality` at `ilvl`."""
+    remaining = max(0.0, float(target_quality) - float(current_quality))
+    if remaining <= 0.0:
+        return 0
+    return int(math.ceil(remaining / catalyst_expected_gain(ilvl) - 1e-12))
+
+
 def effective_restart_cost_with_3_to_1(
     base_cost: float,
     recycle_3_to_1: bool = False,
@@ -817,6 +840,34 @@ class Item:
             for m in self.mods
         )
 
+    def has_bloodmark(self) -> bool:
+        """Return True if the item already holds a pending unrevealed or revealed Bloodmark modifier."""
+        bm_only = {
+            str(b.get("family") or "")
+            for b in (self.pool.raw.get("bloodmarks") or ())
+            if b.get("family") and b["family"] not in self.pool._by_family
+        }
+        for m in self.mods:
+            if m.family == "__bloodmark__":
+                return True
+            if "bloodmark" in m.tags or any(str(t).startswith("conquerors_") for t in m.tags):
+                return True
+            if not m.crafted and not m.desecrated and m.family in bm_only:
+                return True
+        return False
+
+    def mod_has_quality_tag(self, m: Mod) -> bool:
+        """Return True if `m` carries this item's active catalyst `quality_tag`."""
+        if not self.quality_tag:
+            return False
+        if self.quality_tag in m.tags:
+            return True
+        return self.quality_tag == "defence" and "defences" in m.tags
+
+    def scaled_value(self, m: Mod) -> int:
+        """Return `m.value` scaled by this item's active catalyst quality (floor-rounded)."""
+        return catalyst_scaled(m.value, self.quality, self.mod_has_quality_tag(m))
+
     def mod_tags(self) -> set[str]:
         out: set[str] = set()
         for m in self.mods:
@@ -849,7 +900,7 @@ class Item:
         for fam in self.pool[side + "es"]:
             if fam["family"] in have:
                 continue
-            fam_tags = fam.get("tags", ())
+            fam_tags = self.pool.family_tags(fam["family"])
             if have_tags is not None and have_tags.isdisjoint(fam_tags):
                 continue
             tiers = [t for t in fam["tiers"] if min_ilvl <= t[1] <= ilvl and t[4] > 0]
@@ -1064,10 +1115,10 @@ class Item:
         )
         for m in self.mods:
             if m.unrevealed:
-                f["desecrated"] = 1
+                if m.desecrated:
+                    f["desecrated"] = 1
                 continue
-            has_q = bool(self.quality_tag and self.quality_tag in m.tags)
-            v = catalyst_scaled(m.value, self.quality, has_q)
+            v = self.scaled_value(m)
             fam = m.family
             if fam == "life":
                 f["life"] = v
@@ -1391,7 +1442,10 @@ def _exact_mod(pool: Pool, found: tuple[str, str, dict[str, Any]], line: str) ->
     tags = [*(("bloodmark",) if kind == "bloodmark" else ()), *(row.get("tags") or ())]
     return Mod(
         row["family"], side, 0, int(row["ilvl"]), value, row["text"], tags, lo=row["lo"], hi=row["hi"],
-        desecrated=kind == "desecrated", crafted=kind == "essence",
+        desecrated=kind == "desecrated",
+        crafted=kind == "essence",
+        fractured=bool(row.get("fractured", False)) if kind == "essence" else False,
+        max_quality_bonus=int(row.get("max_quality_bonus", 0)) if kind == "essence" else 0,
     )
 
 

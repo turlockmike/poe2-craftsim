@@ -10,7 +10,7 @@ from .estimates import PriceList
 from .model import (
     CURRENCY_MIN_ILVL,
     Item,
-    catalyst_expected_gain,
+    catalyst_expected_uses,
     catalyst_factor,
     classify_item_slot,
 )
@@ -236,7 +236,7 @@ def exact_double_exalt_hit_prob(
 
 
 def _catalyst_fill_cost(item: Item, cat_name: str, price: PriceList) -> float:
-    return math.ceil(item.max_quality / catalyst_expected_gain(item.ilvl)) * price(cat_name)
+    return catalyst_expected_uses(item.ilvl, item.max_quality) * price(cat_name)
 
 
 def compute_block_summary(

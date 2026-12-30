@@ -1232,6 +1232,498 @@ class Patch101Tests(RingPoolTestCase):
         self.assertFalse(cr.op_alchemy(it_rare, {}))
         self.assertEqual(it_rare.cost, 0.0)
 
+    def test_patch_1_0_1_max_one_bloodmark_and_forgemark_stacking(self):
+        """k57: Max 1 Bloodmark per item (blocks 2nd Bloodvial on pending OR revealed Bloodmark across
+        Eldra/Rithva/Sevira/Komaki/Bloodstone), while Forgemark + Bloodvial stack in either order before single Reveal."""
+        am_pool = Pool({
+            "prefixes": [
+                {"family": "life", "group": "IncreasedLife", "text": "+# to maximum Life", "tags": ["life"], "tiers": [[1, 70, 80, 99, 1000]]},
+                {"family": "mana", "group": "IncreasedMana", "text": "+# to maximum Mana", "tags": ["mana"], "tiers": [[1, 70, 80, 99, 1000]]},
+                {"family": "spirit", "group": "BaseSpirit", "text": "+# to Spirit", "tags": [], "tiers": [[1, 54, 47, 50, 1000]]},
+            ],
+            "suffixes": [
+                {"family": "fire_res", "group": "FireResistance", "text": "+#% Fire", "tags": ["fire"], "tiers": [[1, 70, 36, 40, 1000]]},
+                {"family": "cold_res", "group": "ColdResistance", "text": "+#% Cold", "tags": ["cold"], "tiers": [[1, 70, 36, 40, 1000]]},
+                {"family": "ltng_res", "group": "LightningResistance", "text": "+#% Ltng", "tags": ["lightning"], "tiers": [[1, 70, 36, 40, 1000]]},
+            ],
+            "bloodmarks": [
+                {"side": "suffix", "ilvl": 65, "weight": 1, "family": "bm_rithva", "text": "Rithva Mod #", "lo": 5, "hi": 10, "tags": ["conquerors_maraketh_mod"]},
+                {"side": "suffix", "ilvl": 65, "weight": 1, "family": "bm_sevira", "text": "Sevira Mod #", "lo": 1, "hi": 1, "tags": ["conquerors_vampire_mod"]},
+                {"side": "suffix", "ilvl": 65, "weight": 1, "family": "bm_eldra", "text": "Eldra Mod #", "lo": 5, "hi": 10, "tags": ["conquerors_ezomyte_mod"]},
+                {"side": "suffix", "ilvl": 65, "weight": 1, "family": "bm_komaki", "text": "Komaki Mod #", "lo": 20, "hi": 30, "tags": ["conquerors_karui_mod"]},
+            ],
+        })
+        prices = {
+            "Auric Gold": 55.0,
+            "Incurable Hide": 55.0,
+            "Sanguine Iron": 55.0,
+            "Bloodvial of Rithva": 50.0,
+            "Bloodvial of Sevira": 60.0,
+            "Bloodvial of Eldra": 40.0,
+            "Bloodvial of Komaki": 35.0,
+        }
+        cr = Crafter({}, am_pool, None, prices, rng=random.Random(57))
+
+        # 1. Pending unrevealed Bloodmark blocks a 2nd Bloodvial (same OR cross-faction Rithva -> Sevira),
+        #    while allowing Forgemark stacking in BOTH orders before single Reveal.
+        for base, fm_name, bv1, bv2 in (
+            ("Solar Amulet", "Auric Gold", "Bloodvial of Rithva", "Bloodvial of Sevira"),
+            ("Solar Amulet", "Auric Gold", "Bloodvial of Sevira", "Bloodvial of Rithva"),
+            ("Tasalian Focus", "Incurable Hide", "Bloodvial of Eldra", "Bloodvial of Eldra"),
+            ("Omen Sceptre", "Sanguine Iron", "Bloodvial of Komaki", "Bloodvial of Komaki"),
+        ):
+            # Order A: Bloodvial first -> 2nd Bloodvial blocked -> Forgemark allowed -> single Reveal fractures both
+            it_a = Item(base, 82, am_pool)
+            it_a.rarity = "rare"
+            it_a.mods = [
+                Mod("life", "prefix", 1, 70, 90, "Life"),
+                Mod("fire_res", "suffix", 1, 70, 38, "Fire"),
+                Mod("cold_res", "suffix", 1, 70, 38, "Cold"),
+            ]
+            self.assertTrue(cr.op_bloodvial(it_a, {"name": bv1, "target_family": "cold_res", "unrevealed_only": True}), base)
+            self.assertTrue(it_a.has_bloodmark(), base)
+            self.assertFalse(it_a.has_fractured(), base)
+            # Unrevealed Bloodmark must NOT falsely flag features()["desecrated"] == 1
+            self.assertEqual(it_a.features()["desecrated"], 0, base)
+            cost_after_bv1 = it_a.cost
+            self.assertFalse(cr.op_bloodvial(it_a, {"name": bv2, "target_family": "fire_res", "unrevealed_only": True}), (base, bv2))
+            self.assertAlmostEqual(it_a.cost, cost_after_bv1, places=6)
+            self.assertTrue(cr.op_forgemark(it_a, {"name": fm_name, "target_family": "life", "unrevealed_only": True}), base)
+            self.assertEqual(it_a.features()["desecrated"], 0, base)
+            self.assertTrue(cr.op_reveal_forgemark(it_a, {}), base)
+            self.assertEqual(len([m for m in it_a.mods if m.fractured]), 2, base)
+            self.assertTrue(it_a.has_bloodmark(), base)
+
+            # Order B: Forgemark first -> Bloodvial allowed -> 2nd Bloodvial blocked -> single Reveal fractures both
+            it_b = Item(base, 82, am_pool)
+            it_b.rarity = "rare"
+            it_b.mods = [
+                Mod("life", "prefix", 1, 70, 90, "Life"),
+                Mod("fire_res", "suffix", 1, 70, 38, "Fire"),
+                Mod("cold_res", "suffix", 1, 70, 38, "Cold"),
+            ]
+            self.assertTrue(cr.op_forgemark(it_b, {"name": fm_name, "target_family": "life", "unrevealed_only": True}), base)
+            self.assertFalse(it_b.has_bloodmark(), base)
+            self.assertTrue(cr.op_bloodvial(it_b, {"name": bv1, "target_family": "cold_res", "unrevealed_only": True}), base)
+            self.assertTrue(it_b.has_bloodmark(), base)
+            self.assertFalse(cr.op_bloodvial(it_b, {"name": bv2, "target_family": "fire_res", "unrevealed_only": True}), (base, bv2))
+            self.assertTrue(cr.op_reveal_forgemark(it_b, {}), base)
+            self.assertEqual(len([m for m in it_b.mods if m.fractured]), 2, base)
+
+        # 2. Revealed Bloodmark (even if fractured=False, e.g. parsed from clipboard without (fractured) tag or tagged conquerors_*)
+        #    MUST block a 2nd Bloodvial with 0 cost charged!
+        parsed_bm = parse_item_text(
+            "Rarity: Rare\nStorm Band\nGold Ring\n--------\nItem Level: 82\n--------\n"
+            "Break 15% of Armour on Heavy Stunning an Enemy\n+42% to Fire Resistance\n",
+            self.pool,
+        )
+        self.assertFalse(parsed_bm.has_fractured())
+        self.assertTrue(parsed_bm.has_bloodmark())
+        cr_ring = Crafter({}, self.pool, None, prices, rng=random.Random(58))
+        self.assertFalse(cr_ring.op_bloodvial(parsed_bm, {"name": "Bloodvial of Rithva", "target_family": "fire_res"}))
+        self.assertEqual(parsed_bm.cost, 0.0)
+
+        for revealed_mod in (
+            Mod("bm_eldra", "suffix", 1, 65, 8, "Eldra Mod", ["conquerors_ezomyte_mod"], fractured=False),
+            Mod("bm_eldra", "suffix", 1, 65, 8, "Eldra Mod", [], fractured=False),
+        ):
+            it_rev = Item("Tasalian Focus", 82, am_pool)
+            it_rev.rarity = "rare"
+            it_rev.mods = [revealed_mod, Mod("fire_res", "suffix", 1, 70, 38, "Fire")]
+            self.assertTrue(it_rev.has_bloodmark())
+            self.assertFalse(cr.op_bloodvial(it_rev, {"name": "Bloodvial of Eldra", "target_family": "fire_res"}))
+            self.assertEqual(it_rev.cost, 0.0)
+
+    def test_patch_1_0_1_pre_breach_unrevealed_forgemark_bloodmark_and_full_prefix_safety(self):
+        """k59: Essence of the Breach is legal on unfractured items carrying unrevealed Forgemarks/Bloodmarks
+        (only blocked once actually Fractured after Reveal); with 3/3 Prefixes full and NO Omen, it removes
+        1 unfractured Prefix (0% risk to Suffix Bloodmarks/Forgemarks, 0 Crystallisation Omen cost)."""
+        prices = {
+            "Auric Gold": 55.0,
+            "Bloodvial of Rithva": 50.0,
+            "Essence of the Breach": 120.0,
+            "Omen of Sinistral Crystallisation": 200.0,
+            "Fracturing Orb": 150.0,
+        }
+
+        # 1. Across 50 seeds: 3/3 Prefixes + unrevealed Suffix Bloodmark + unrevealed Suffix Forgemark
+        #    -> un-omened Essence of the Breach removes ONLY a Prefix (0% risk to Suffix Bloodmark/Forgemark),
+        #       charges ONLY Essence of the Breach (no Sinistral Crystallisation), unlocks 40% max quality,
+        #       blocks further Forgemarks/Bloodvials/Fracture, and pending marks still reveal cleanly!
+        for seed in range(50):
+            cr = Crafter({}, self.pool, None, prices, rng=random.Random(seed))
+            it = Item("Gold Ring", 82, self.pool)
+            it.rarity = "rare"
+            it.mods = [
+                Mod("life", "prefix", 1, 54, 120, "+# to maximum Life"),
+                Mod("mana", "prefix", 1, 75, 165, "+# to maximum Mana"),
+                Mod("evasion", "prefix", 1, 70, 210, "+# to Evasion Rating"),
+                Mod("fire_res", "suffix", 1, 82, 42, "+#% Fire"),
+                Mod("cold_res", "suffix", 1, 82, 42, "+#% Cold"),
+                Mod("ltng_res", "suffix", 1, 82, 42, "+#% Ltng"),
+            ]
+            self.assertTrue(cr.op_bloodvial(it, {"name": "Bloodvial of Rithva", "target_family": "ltng_res", "unrevealed_only": True}))
+            self.assertTrue(cr.op_forgemark(it, {"name": "Auric Gold", "target_family": "cold_res", "unrevealed_only": True}))
+            self.assertFalse(it.has_fractured())
+            cost_before_breach = it.cost
+
+            # Apply Essence of the Breach WITHOUT any Crystallisation Omen
+            self.assertTrue(cr.op_essence(it, {"name": "Essence of the Breach"}))
+            # Charged ONLY Essence of the Breach (no Sinistral Crystallisation!)
+            self.assertAlmostEqual(it.cost - cost_before_breach, 120.0, places=6)
+            # 0% risk to Suffixes: fire_res + unrevealed Bloodmark + unrevealed Forgemark ALL survived!
+            self.assertEqual(len(it.side("prefix")), 3)
+            self.assertEqual(len(it.side("suffix")), 3)
+            self.assertEqual({m.family for m in it.side("suffix")}, {"fire_res", "__bloodmark__", "__forgemark__"})
+            self.assertIn("breach_max_quality", it.families())
+            self.assertTrue(it.has_fractured())
+            self.assertEqual(it.max_quality, 40)
+
+            # Now fractured -> further Forgemark, Bloodvial, Fracture, or 2nd Breach blocked
+            self.assertFalse(cr.op_forgemark(it, {"name": "Auric Gold"}))
+            self.assertFalse(cr.op_bloodvial(it, {"name": "Bloodvial of Rithva"}))
+            self.assertFalse(cr.op_fracture(it, {}))
+            self.assertFalse(cr.op_essence(it, {"name": "Essence of the Breach"}))
+
+            # Pending Suffix Bloodmark & Forgemark STILL reveal cleanly -> 3 Fractured mods!
+            self.assertTrue(cr.op_reveal_forgemark(it, {}))
+            self.assertFalse(it.has_fm_veiled())
+            self.assertEqual(len([m for m in it.mods if m.fractured]), 3)
+            self.assertTrue(any("bloodmark" in m.tags and m.fractured for m in it.mods))
+
+        # 2. Contrast: AFTER Reveal (item is now Fractured), Essence of the Breach is strictly blocked (0 cost)
+        cr_post = Crafter({}, self.pool, None, prices, rng=random.Random(7))
+        it_post = Item("Gold Ring", 82, self.pool)
+        it_post.rarity = "rare"
+        it_post.mods = [
+            Mod("life", "prefix", 1, 54, 120, "Life"),
+            Mod("mana", "prefix", 1, 75, 165, "Mana"),
+            Mod("evasion", "prefix", 1, 70, 210, "Evasion"),
+            Mod("fire_res", "suffix", 1, 82, 42, "Fire"),
+        ]
+        self.assertTrue(cr_post.op_bloodvial(it_post, {"name": "Bloodvial of Rithva", "target_family": "fire_res"}))
+        self.assertTrue(it_post.has_fractured())
+        cost_before = it_post.cost
+        self.assertFalse(cr_post.op_essence(it_post, {"name": "Essence of the Breach"}))
+        self.assertAlmostEqual(it_post.cost, cost_before, places=6)
+
+        # 3. With only 2/3 Prefixes + unrevealed Suffix Bloodmark, Sinistral Crystallisation (via `omen`) protects Suffix 100%
+        for seed in range(20):
+            cr_sin = Crafter({}, self.pool, None, prices, rng=random.Random(seed))
+            it_2p = Item("Gold Ring", 82, self.pool)
+            it_2p.rarity = "rare"
+            it_2p.mods = [
+                Mod("life", "prefix", 1, 54, 120, "Life"),
+                Mod("mana", "prefix", 1, 75, 165, "Mana"),
+                Mod("fire_res", "suffix", 1, 82, 42, "Fire"),
+                Mod("cold_res", "suffix", 1, 82, 42, "Cold"),
+            ]
+            self.assertTrue(cr_sin.op_bloodvial(it_2p, {"name": "Bloodvial of Rithva", "target_family": "cold_res", "unrevealed_only": True}))
+            cost_b = it_2p.cost
+            self.assertTrue(cr_sin.op_essence(it_2p, {
+                "name": "Essence of the Breach",
+                "omen": "Omen of Sinistral Crystallisation",
+            }))
+            self.assertAlmostEqual(it_2p.cost - cost_b, 120.0 + 200.0, places=6)
+            self.assertTrue(any(m.family == "__bloodmark__" for m in it_2p.side("suffix")))
+
+        # 4. parse_item_text restores max_quality=40 & fractured=True on parsed Essence of the Breach items
+        parsed_br = parse_item_text(
+            "Rarity: Rare\nBreach Band\nGold Ring\n--------\nQuality (Caster Modifiers): +34%\n"
+            "Item Level: 82\n--------\n+20% to Maximum Quality\n+42% to Fire Resistance\n",
+            self.pool,
+        )
+        self.assertEqual(parsed_br.max_quality, 40)
+        self.assertEqual(parsed_br.quality, 34)
+        self.assertEqual(parsed_br.quality_tag, "caster")
+        self.assertTrue(parsed_br.has_fractured())
+
+    def test_patch_1_0_1_catalyst_breakpoints_q34_vs_q40_and_tag_matching(self):
+        """Jewellery Catalyst integer-floor breakpoints (Q34% vs Q40% for +3->+4 taking 17 vs 20 catalysts at i82)
+        and exact Sibilant (caster) vs Neural (mana) vs Necrotic (minion) tag matching on real Amulet mods."""
+        import json
+        from pathlib import Path
+
+        from poe2_craftsim import (
+            catalyst_expected_uses,
+            catalyst_quality_breakpoint,
+            catalyst_scaled,
+            poe2db_slot_to_pool_dict,
+        )
+        from poe2_craftsim.exact import exact_add_distribution
+
+        # 1. Exact integer-floor scaling & breakpoint math
+        self.assertEqual(catalyst_quality_breakpoint(3, 4), 34)
+        self.assertEqual(catalyst_scaled(3, 33, True), 3)
+        self.assertEqual(catalyst_scaled(3, 34, True), 4)
+        self.assertEqual(catalyst_scaled(3, 40, True), 4)
+        self.assertEqual(catalyst_quality_breakpoint(2, 3), 50)
+        self.assertEqual(catalyst_scaled(2, 49, True), 2)
+        self.assertEqual(catalyst_scaled(2, 50, True), 3)
+        self.assertEqual(catalyst_quality_breakpoint(4, 5), 25)
+        self.assertEqual(catalyst_quality_breakpoint(5, 6), 20)
+        self.assertEqual(catalyst_quality_breakpoint(1, 2), 100)
+        self.assertEqual(catalyst_quality_breakpoint(3, 3), 0)
+        with self.assertRaises(ValueError):
+            catalyst_quality_breakpoint(0, 1)
+
+        # At ilvl 82 (gain = 2% per catalyst): Q34% takes 17 catalysts vs 20 for Q40%!
+        self.assertEqual(catalyst_expected_uses(82, 34), 17)
+        self.assertEqual(catalyst_expected_uses(82, 40), 20)
+        self.assertEqual(catalyst_expected_uses(82, 20), 10)
+
+        # 2. Load real Amulet pool from tests/golden/crafting_golden_v1.json (reconciled Mods.datc64 tags)
+        golden = json.loads((Path(__file__).parent / "golden" / "crafting_golden_v1.json").read_text(encoding="utf-8"))
+        am_pool = Pool(poe2db_slot_to_pool_dict(golden["pools"]["Amulet"], "Amulet"))
+        am_prices = {
+            "Sibilant Catalyst": 15.0,
+            "Neural Catalyst": 12.0,
+            "Necrotic Catalyst": 18.0,
+            "Carapace Catalyst": 10.0,
+            "Exalted Orb": 1.0,
+        }
+        cr = Crafter({}, am_pool, None, am_prices, rng=random.Random(34))
+
+        def make_breach_amulet():
+            it = Item("Solar Amulet", 82, am_pool)
+            it.rarity = "rare"
+            it.mods = [
+                Mod("breach_max_quality", "prefix", 0, 72, 20, "+#% to Maximum Quality", [], crafted=True, fractured=True, max_quality_bonus=20),
+                Mod("mana", "prefix", 1, 82, 180, "+# to maximum Mana", am_pool.family_tags("mana")),
+                Mod("spelldamage", "prefix", 1, 75, 45, "#% increased Spell Damage", am_pool.family_tags("spelldamage")),
+                Mod("spirit", "prefix", 1, 54, 50, "+# to Spirit", am_pool.family_tags("spirit")),
+                Mod("gem_level_spell", "suffix", 1, 75, 3, "+# to Level of all Spell Skills", am_pool.family_tags("gem_level_spell")),
+                Mod("gem_level_minion", "suffix", 1, 75, 3, "+# to Level of all Minion Skills", am_pool.family_tags("gem_level_minion")),
+                Mod("gem_level_projectile", "suffix", 1, 75, 3, "+# to Level of all Projectile Skills", am_pool.family_tags("gem_level_projectile")),
+                Mod("cast_speed", "suffix", 1, 66, 20, "#% increased Cast Speed", am_pool.family_tags("cast_speed")),
+            ]
+            return it
+
+        # Sibilant Catalyst (caster) to Q34%: takes exactly 17 catalysts (saving 3 vs Q40%),
+        # scales +3 Spell -> +4, Spell Damage 45 -> 60, Cast Speed 20 -> 26,
+        # and does NOT scale +3 Minion, +3 Projectile, Mana, or Spirit!
+        it_sib = make_breach_amulet()
+        self.assertEqual(it_sib.max_quality, 40)
+        q_target = catalyst_quality_breakpoint(3, 4)
+        self.assertEqual(q_target, 34)
+        self.assertTrue(cr.op_catalyst(it_sib, {"name": "Sibilant Catalyst", "target": q_target}))
+        self.assertEqual(it_sib.quality, 34.0)
+        self.assertEqual(it_sib.quality_tag, "caster")
+        self.assertAlmostEqual(it_sib.cost, 17 * 15.0, places=6)
+        by_fam_sib = {m.family: it_sib.scaled_value(m) for m in it_sib.mods}
+        self.assertEqual(by_fam_sib["gem_level_spell"], 4)
+        self.assertEqual(by_fam_sib["spelldamage"], 60)       # floor(45 * 1.34) = 60
+        self.assertEqual(by_fam_sib["cast_speed"], 26)        # floor(20 * 1.34) = 26
+        self.assertEqual(by_fam_sib["gem_level_minion"], 3)   # NOT caster!
+        self.assertEqual(by_fam_sib["gem_level_projectile"], 3)
+        self.assertEqual(by_fam_sib["mana"], 180)             # NOT caster!
+        self.assertEqual(by_fam_sib["spirit"], 50)            # NO catalyst tag!
+
+        # Neural Catalyst (mana) to Q34%: scales Mana 180 -> 241,
+        # and does NOT scale +3 Spell, +3 Minion, Spell Damage, Cast Speed, or Spirit!
+        it_neu = make_breach_amulet()
+        self.assertTrue(cr.op_catalyst(it_neu, {"name": "Neural Catalyst", "target": q_target}))
+        self.assertEqual(it_neu.quality_tag, "mana")
+        self.assertAlmostEqual(it_neu.cost, 17 * 12.0, places=6)
+        by_fam_neu = {m.family: it_neu.scaled_value(m) for m in it_neu.mods}
+        self.assertEqual(by_fam_neu["mana"], 241)             # floor(180 * 1.34) = 241
+        self.assertEqual(by_fam_neu["gem_level_spell"], 3)    # NOT mana!
+        self.assertEqual(by_fam_neu["gem_level_minion"], 3)   # NOT mana!
+        self.assertEqual(by_fam_neu["spelldamage"], 45)       # NOT mana!
+        self.assertEqual(by_fam_neu["cast_speed"], 20)        # NOT mana!
+        self.assertEqual(by_fam_neu["spirit"], 50)
+
+        # Necrotic Catalyst (minion) to Q34%: takes 17 catalysts (vs 20 for Q40%),
+        # scales +3 Minion -> +4, and does NOT scale +3 Spell, Mana, Cast Speed, or Spirit!
+        it_nec = make_breach_amulet()
+        self.assertTrue(cr.op_catalyst(it_nec, {"name": "Necrotic Catalyst", "target": q_target}))
+        self.assertEqual(it_nec.quality_tag, "minion")
+        self.assertAlmostEqual(it_nec.cost, 17 * 18.0, places=6)
+        by_fam_nec = {m.family: it_nec.scaled_value(m) for m in it_nec.mods}
+        self.assertEqual(by_fam_nec["gem_level_minion"], 4)
+        self.assertEqual(by_fam_nec["gem_level_spell"], 3)    # NOT minion!
+        self.assertEqual(by_fam_nec["mana"], 180)
+        self.assertEqual(by_fam_nec["cast_speed"], 20)
+        self.assertEqual(by_fam_nec["spirit"], 50)
+
+        # 3. Catalysing Exaltation weight boost respects Sibilant/Neural/Necrotic/Carapace tag separation!
+        it_empty = Item("Solar Amulet", 82, am_pool)
+        it_empty.rarity = "rare"
+        d_plain = exact_add_distribution(it_empty, side="suffix")
+        d_sib = exact_add_distribution(it_empty, side="suffix", bias_tag="caster", quality=20)
+        d_neu = exact_add_distribution(it_empty, side="suffix", bias_tag="mana", quality=20)
+        d_nec = exact_add_distribution(it_empty, side="suffix", bias_tag="minion", quality=20)
+
+        def p_fam(dist, fam):
+            return sum(d["prob"] for d in dist if d["family"] == fam)
+
+        # Sibilant boosts gem_level_spell, NOT gem_level_minion or manaregeneration
+        self.assertGreater(p_fam(d_sib, "gem_level_spell"), p_fam(d_plain, "gem_level_spell") * 3.0)
+        self.assertLess(p_fam(d_sib, "gem_level_minion"), p_fam(d_plain, "gem_level_minion"))
+        self.assertLess(p_fam(d_sib, "manaregeneration"), p_fam(d_plain, "manaregeneration"))
+        # Neural boosts manaregeneration, NOT gem_level_spell or gem_level_minion
+        self.assertGreater(p_fam(d_neu, "manaregeneration"), p_fam(d_plain, "manaregeneration") * 2.0)
+        self.assertLess(p_fam(d_neu, "gem_level_spell"), p_fam(d_plain, "gem_level_spell"))
+        self.assertLess(p_fam(d_neu, "gem_level_minion"), p_fam(d_plain, "gem_level_minion"))
+        # Necrotic boosts gem_level_minion, NOT gem_level_spell or manaregeneration
+        self.assertGreater(p_fam(d_nec, "gem_level_minion"), p_fam(d_plain, "gem_level_minion") * 4.0)
+        self.assertLess(p_fam(d_nec, "gem_level_spell"), p_fam(d_plain, "gem_level_spell"))
+        self.assertLess(p_fam(d_nec, "manaregeneration"), p_fam(d_plain, "manaregeneration"))
+
+        # Raw "defences" tag in a pool JSON also matches Carapace ("defence") in candidates/exact_add_distribution
+        raw_def_pool = Pool({
+            "prefixes": [
+                {"family": "es", "text": "+# ES", "tags": ["defences"], "tiers": [[1, 70, 50, 60, 1000]]},
+                {"family": "life", "text": "+# Life", "tags": ["life"], "tiers": [[1, 70, 50, 60, 1000]]},
+            ],
+            "suffixes": [],
+        })
+        it_def = Item("Solar Amulet", 82, raw_def_pool)
+        it_def.rarity = "rare"
+        d_def = exact_add_distribution(it_def, side="prefix", bias_tag="defence", quality=20)
+        self.assertAlmostEqual(p_fam(d_def, "es"), 5.0 / 6.0, places=10)
+
+        # High-ilvl Breach Ring (ilvl 90, base gain=1) reaches full 60% cap cleanly without hitting 50-use loop limit
+        it_br60 = Item("Breach Ring", 90, self.pool)
+        it_br60.rarity = "rare"
+        it_br60.mods.append(Mod("breach_max_quality", "prefix", 0, 72, 20, "+# Max Q", [], crafted=True, fractured=True, max_quality_bonus=20))
+        cr_br = Crafter({}, self.pool, None, {"Reaver Catalyst": 10.0}, rng=random.Random(1))
+        self.assertTrue(cr_br.op_catalyst(it_br60, {"name": "Reaver Catalyst", "per_use": 1}))
+        self.assertEqual(it_br60.quality, 60.0)
+
+    def test_patch_1_0_1_two_fractured_same_side_deterministic_annul_and_essence(self):
+        """k47: On a full 3/3 side with 2 Fractured mods + 1 unfractured (ordinary OR Desecrated) mod,
+        Sinistral/Dextral Annulment and same-side Perfect Essences deterministically (100%) target the lone unfractured mod."""
+        prices = {
+            "Orb of Annulment": 15.0,
+            "Omen of Sinistral Annulment": 80.0,
+            "Omen of Dextral Annulment": 80.0,
+            "Omen of Sinistral Crystallisation": 150.0,
+            "Omen of Dextral Crystallisation": 150.0,
+            "Swift Alloy": 40.0,
+            "Essence of Hysteria": 60.0,
+            "Perfect Essence of the Mind": 45.0,
+            "Runic Alloy": 30.0,
+        }
+
+        # 1. Full 3/3 Suffixes: 2 Fractured + 1 unfractured (ordinary, revealed Desecrated, AND unrevealed Desecrated)
+        for lone_mod_fn in (
+            lambda: Mod("ltng_res", "suffix", 1, 82, 42, "Ltng"),
+            lambda: Mod("hyb_ltng_chaos", "suffix", 0, 65, 15, "Ltng/Chaos", desecrated=True),
+            lambda: Mod("__unrevealed__", "suffix", 0, 1, 0, "Unrevealed Desecrated", desecrated=True, unrevealed=True),
+        ):
+            for seed in range(25):
+                cr = Crafter({}, self.pool, None, prices, rng=random.Random(seed))
+                # 1a. Dextral Annulment via `side="suffix"` AND via `omen="Omen of Dextral Annulment"`
+                for step in ({"side": "suffix"}, {"omen": "Omen of Dextral Annulment"}):
+                    it = Item("Gold Ring", 82, self.pool)
+                    it.rarity = "rare"
+                    it.mods = [
+                        Mod("life", "prefix", 1, 54, 120, "Life"),
+                        Mod("mana", "prefix", 1, 75, 165, "Mana"),
+                        Mod("evasion", "prefix", 1, 70, 210, "Evasion"),
+                        Mod("fire_res", "suffix", 1, 82, 42, "Fire", fractured=True),
+                        Mod("cold_res", "suffix", 1, 82, 42, "Cold", fractured=True),
+                        lone_mod_fn(),
+                    ]
+                    self.assertTrue(cr.op_annul(it, step))
+                    self.assertEqual(len(it.side("prefix")), 3)
+                    self.assertEqual({m.family for m in it.side("suffix")}, {"fire_res", "cold_res"})
+                    self.assertFalse(it.has_desecrated())
+                    self.assertAlmostEqual(it.cost, 15.0 + 80.0, places=6)
+
+                # 1b. Same-side Perfect/Corrupted Suffix Essence (Swift Alloy) WITHOUT Crystallisation Omen
+                it_e = Item("Gold Ring", 82, self.pool)
+                it_e.rarity = "rare"
+                it_e.mods = [
+                    Mod("life", "prefix", 1, 54, 120, "Life"),
+                    Mod("mana", "prefix", 1, 75, 165, "Mana"),
+                    Mod("evasion", "prefix", 1, 70, 210, "Evasion"),
+                    Mod("fire_res", "suffix", 1, 82, 42, "Fire", fractured=True),
+                    Mod("cold_res", "suffix", 1, 82, 42, "Cold", fractured=True),
+                    lone_mod_fn(),
+                ]
+                self.assertTrue(cr.op_essence(it_e, {"name": "Swift Alloy"}))
+                self.assertEqual(len(it_e.side("prefix")), 3)
+                self.assertEqual({m.family for m in it_e.side("suffix")}, {"fire_res", "cold_res", "attack_speed"})
+                self.assertFalse(it_e.has_desecrated())
+                self.assertTrue(it_e.has_crafted())
+                # NO Dextral Crystallisation Omen charged!
+                self.assertAlmostEqual(it_e.cost, 40.0, places=6)
+
+        # 2. Full 3/3 Prefixes: 2 Fractured + 1 unfractured (ordinary AND Desecrated)
+        for lone_p_fn in (
+            lambda: Mod("evasion", "prefix", 1, 70, 210, "Evasion"),
+            lambda: Mod("minion_dmg_hit", "prefix", 0, 65, 20, "Minion Dmg", desecrated=True),
+        ):
+            for seed in range(25):
+                cr = Crafter({}, self.pool, None, prices, rng=random.Random(seed))
+                for step in ({"side": "prefix"}, {"omen": "Omen of Sinistral Annulment"}):
+                    it_p = Item("Gold Ring", 82, self.pool)
+                    it_p.rarity = "rare"
+                    it_p.mods = [
+                        Mod("life", "prefix", 1, 54, 120, "Life", fractured=True),
+                        Mod("mana", "prefix", 1, 75, 165, "Mana", fractured=True),
+                        lone_p_fn(),
+                        Mod("fire_res", "suffix", 1, 82, 42, "Fire"),
+                        Mod("cold_res", "suffix", 1, 82, 42, "Cold"),
+                        Mod("ltng_res", "suffix", 1, 82, 42, "Ltng"),
+                    ]
+                    self.assertTrue(cr.op_annul(it_p, step))
+                    self.assertEqual({m.family for m in it_p.side("prefix")}, {"life", "mana"})
+                    self.assertEqual(len(it_p.side("suffix")), 3)
+                    self.assertFalse(it_p.has_desecrated())
+                    self.assertAlmostEqual(it_p.cost, 15.0 + 80.0, places=6)
+
+                # Same-side Prefix Perfect Essence (Perfect Essence of the Mind) WITHOUT Crystallisation Omen
+                it_pe = Item("Gold Ring", 82, self.pool)
+                it_pe.rarity = "rare"
+                it_pe.mods = [
+                    Mod("life", "prefix", 1, 54, 120, "Life", fractured=True),
+                    Mod("mana", "prefix", 1, 75, 165, "Mana", fractured=True),
+                    lone_p_fn(),
+                    Mod("fire_res", "suffix", 1, 82, 42, "Fire"),
+                    Mod("cold_res", "suffix", 1, 82, 42, "Cold"),
+                    Mod("ltng_res", "suffix", 1, 82, 42, "Ltng"),
+                ]
+                self.assertTrue(cr.op_essence(it_pe, {"name": "Perfect Essence of the Mind"}))
+                self.assertEqual({m.family for m in it_pe.side("prefix")}, {"life", "mana", "maximummanaincreasepercent"})
+                self.assertEqual(len(it_pe.side("suffix")), 3)
+                self.assertFalse(it_pe.has_desecrated())
+                self.assertAlmostEqual(it_pe.cost, 45.0, places=6)
+
+        # 3. Cross-side Dextral Crystallisation: 2/3 Prefixes + 3/3 Suffixes (2 Fractured + 1 unfractured)
+        #    + Prefix Essence (`Runic Alloy`) -> 100% removes lone unfractured Suffix and fills 3rd Prefix!
+        for seed in range(20):
+            cr_x = Crafter({}, self.pool, None, prices, rng=random.Random(seed))
+            it_x = Item("Gold Ring", 82, self.pool)
+            it_x.rarity = "rare"
+            it_x.mods = [
+                Mod("life", "prefix", 1, 54, 120, "Life"),
+                Mod("mana", "prefix", 1, 75, 165, "Mana"),
+                Mod("fire_res", "suffix", 1, 82, 42, "Fire", fractured=True),
+                Mod("cold_res", "suffix", 1, 82, 42, "Cold", fractured=True),
+                Mod("hyb_ltng_chaos", "suffix", 0, 65, 15, "Ltng/Chaos", desecrated=True),
+            ]
+            self.assertTrue(cr_x.op_essence(it_x, {"name": "Runic Alloy", "omen": "Omen of Dextral Crystallisation"}))
+            self.assertEqual({m.family for m in it_x.side("prefix")}, {"life", "mana", "runic_ward"})
+            self.assertEqual({m.family for m in it_x.side("suffix")}, {"fire_res", "cold_res"})
+            self.assertAlmostEqual(it_x.cost, 30.0 + 150.0, places=6)
+
+        # 4. All 3 mods Fractured on target side -> both Annulment and same-side Perfect Essence blocked (0 cost)
+        it_all3 = Item("Gold Ring", 82, self.pool)
+        it_all3.rarity = "rare"
+        it_all3.mods = [
+            Mod("life", "prefix", 1, 54, 120, "Life"),
+            Mod("fire_res", "suffix", 1, 82, 42, "Fire", fractured=True),
+            Mod("cold_res", "suffix", 1, 82, 42, "Cold", fractured=True),
+            Mod("ltng_res", "suffix", 1, 82, 42, "Ltng", fractured=True),
+        ]
+        cr_blk = Crafter({}, self.pool, None, prices, rng=random.Random(1))
+        self.assertFalse(cr_blk.op_annul(it_all3, {"omen": "Omen of Dextral Annulment"}))
+        self.assertFalse(cr_blk.op_essence(it_all3, {"name": "Swift Alloy"}))
+        self.assertEqual(it_all3.cost, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
