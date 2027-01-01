@@ -868,14 +868,27 @@ class Crafter:
         return True
 
     def op_divine(self, it: Item, st: dict[str, Any]) -> bool:
-        """Divine Orb: rerolls the values of every mod that is not Fractured or unrevealed."""
+        """Divine Orb: rerolls the values of every mod that is not Fractured or unrevealed.
+
+        Per PoE 2 1.0.1 `Mods.datc64` + `stat_descriptions.csd`, when a modifier binds an
+        identity-selecting enum/index stat to a rollable interval (`identity_pool` of length >= 2,
+        such as Mageblood's `local_unique_mages_legacy_1..4 [1..=14]`, Pale Sovereign's Demand
+        Affinities, Controlled Metamorphosis ring radius, or Timeless Jewel leaders), a Divine Orb
+        rerolls the discrete identity selection itself alongside any scalar numeric rolls.
+        """
         mods = [m for m in it.mods if not m.unrevealed and not m.fractured]
         if it.corrupted or not mods:
             return False
         self.pay(it, "Divine Orb")
         r = self._r()
         for m in mods:
-            if m.hi > m.lo:
+            if len(m.identity_pool) >= 2:
+                idx = r.randrange(len(m.identity_pool))
+                chosen = m.identity_pool[idx]
+                m.value = idx + 1
+                m.family = chosen
+                m.text = chosen
+            elif m.hi > m.lo:
                 m.value = r.randint(m.lo, m.hi)
         return True
 

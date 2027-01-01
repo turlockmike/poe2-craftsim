@@ -557,6 +557,7 @@ class Mod:
     __slots__ = (
         "family", "side", "tier", "ilvl", "value", "lo", "hi", "text", "tags",
         "crafted", "desecrated", "fractured", "unrevealed", "max_quality_bonus",
+        "identity_pool",
     )
 
     def __init__(
@@ -575,6 +576,7 @@ class Mod:
         lo: int | None = None,
         hi: int | None = None,
         max_quality_bonus: int = 0,
+        identity_pool: tuple[str, ...] | list[str] = (),
     ):
         self.family = family
         self.side = side
@@ -590,12 +592,14 @@ class Mod:
         self.fractured = fractured
         self.unrevealed = unrevealed
         self.max_quality_bonus = max_quality_bonus
+        self.identity_pool = tuple(identity_pool)
 
     def clone(self) -> "Mod":
         return Mod(
             self.family, self.side, self.tier, self.ilvl, self.value, self.text,
             self.tags, self.crafted, self.desecrated, self.fractured,
             self.unrevealed, self.lo, self.hi, self.max_quality_bonus,
+            self.identity_pool,
         )
 
     def __repr__(self) -> str:

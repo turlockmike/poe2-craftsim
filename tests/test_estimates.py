@@ -178,6 +178,44 @@ class CorruptedAndFracturedTests(RingPoolTestCase):
         it.mods.pop()
         self.assertFalse(crafter.op_divine(it, {}))
 
+    def test_divine_orb_rerolls_identity_selecting_mods_like_mageblood(self):
+        legacies = (
+            "Legacy of Amethyst", "Legacy of Basalt", "Legacy of Bismuth",
+            "Legacy of Diamond", "Legacy of Gold", "Legacy of Granite",
+            "Legacy of Jade", "Legacy of Quicksilver", "Legacy of Ruby",
+            "Legacy of Sapphire", "Legacy of Silver", "Legacy of Stibnite",
+            "Legacy of Sulphur", "Legacy of Topaz",
+        )
+        crafter = Crafter({}, self.pool, None, self.prices, rng=random.Random(7))
+        it = Item("Utility Belt", 82, self.pool)
+        it.rarity = "unique"
+        it.mods = [
+            Mod("Legacy of Gold", "explicit", 1, 1, 5, "Legacy of Gold", lo=1, hi=14, identity_pool=legacies),
+            Mod("Legacy of Gold", "explicit", 1, 1, 5, "Legacy of Gold", lo=1, hi=14, identity_pool=legacies),
+            Mod("Legacy of Bismuth", "explicit", 1, 1, 3, "Legacy of Bismuth", lo=1, hi=14, identity_pool=legacies),
+            Mod("Legacy of Basalt", "explicit", 1, 1, 2, "Legacy of Basalt", lo=1, hi=14, identity_pool=legacies),
+            Mod("mageblood_effect", "explicit", 1, 1, 39, "All Mage's Legacies have #% increased effect", lo=25, hi=50),
+        ]
+        before = [m.family for m in it.mods[:4]]
+        self.assertTrue(crafter.op_divine(it, {}))
+        after = [m.family for m in it.mods[:4]]
+        self.assertNotEqual(after, before, "Divine Orb must reroll rollable identity-selecting Legacy mods")
+        for m in it.mods[:4]:
+            self.assertIn(m.family, legacies)
+            self.assertEqual(m.text, m.family)
+        self.assertTrue(25 <= it.mods[4].value <= 50)
+
+        # Fractured identity-selecting mod (e.g. revealed Bloodmark) MUST stay locked on Divine.
+        it_frac = Item("Utility Belt", 82, self.pool)
+        it_frac.rarity = "rare"
+        it_frac.mods = [
+            Mod("Legacy of Gold", "suffix", 1, 1, 5, "Legacy of Gold", lo=1, hi=14, fractured=True, identity_pool=legacies),
+            Mod("life", "prefix", 1, 54, 50, "+# to maximum Life", lo=1, hi=1000),
+        ]
+        self.assertTrue(crafter.op_divine(it_frac, {}))
+        self.assertEqual(it_frac.mods[0].family, "Legacy of Gold")
+        self.assertNotEqual(it_frac.mods[1].value, 50)
+
 
 if __name__ == "__main__":
     unittest.main()
