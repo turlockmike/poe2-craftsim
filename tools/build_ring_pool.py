@@ -18,8 +18,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from poe2_craftsim.model import _RANGE_RE  # noqa: E402
-from poe2_craftsim.poe2db import poe2db_slot_to_pool_dict  # noqa: E402
+from poe2_craftsim.model import _RANGE_RE  # noqa: E402 -- sys.path bootstrap for standalone tool
+from poe2_craftsim.poe2db import poe2db_slot_to_pool_dict  # noqa: E402 -- sys.path bootstrap for standalone tool
 
 OUT = ROOT / "data" / "ring_pool.json"
 SOURCE = (

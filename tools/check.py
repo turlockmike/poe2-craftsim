@@ -19,6 +19,7 @@ RING = "Adds 4 to 55 Lightning Damage to Attacks; +34% to Fire Resistance; 17% i
 
 CHECKS = [
     ["uvx", RUFF, "check", "."],
+    [sys.executable, "-W", "error", "tools/check_structure.py"],
     [sys.executable, "-W", "error", "-m", "unittest", "discover", "-s", "tests"],
     [*CLI, "run", "recipes/keyson_day3_attack_nolight.json", "--n", "2000", "--batch", "20", "--seed", "1"],
     [*CLI, "solve", "targets/attack_ring_day3.json", "--rollouts", "2000", "--seed", "1"],
