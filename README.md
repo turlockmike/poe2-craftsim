@@ -157,6 +157,8 @@ src/poe2_craftsim/
   next_action.py # Ranks the next crafting actions by exact odds and cost
   sweetspot.py # Cheapest item level for a target mod
   mdp.py      # Bellman MDP single-craft solver & policy rollout
+  mdp_alchemy.py # Normal/Magic Transmutation & Patch 0.5/1.0 Orb of Alchemy MDP transitions
+  mdp_ssp.py  # Exact SCC-decomposed Policy Iteration solver for single-craft MDPs
   markov.py   # Exact absorbing Markov chain (Q, R) solver & stop-point counterfactuals
   coe2.py     # Craft of Exile 2 upstream multi-slot fetcher & pool ingester
   sim.py      # Profit-craft Monte Carlo batch funnel runner & sensitivity sweeps

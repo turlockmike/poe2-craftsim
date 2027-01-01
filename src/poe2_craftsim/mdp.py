@@ -4,10 +4,11 @@ from __future__ import annotations
 import random
 from collections import deque
 from dataclasses import dataclass
-from operator import itemgetter, mul
 from typing import Any
 
 from .estimates import PriceList
+from .mdp_alchemy import alchemy_actions, transmute_actions
+from .mdp_ssp import INF, Action, MdpState, Transitions, solve_ssp_checked
 from .model import (
     CATALYST_TAG_MAP,
     Item,
@@ -30,15 +31,10 @@ from .well import Well
 # Abstract state tuple:
 #   (rarity_int, hit_mask, junk_p, junk_s, desec_state)
 # where:
-#   rarity_int: 1 = magic, 2 = rare
+#   rarity_int: 0 = normal, 1 = magic, 2 = rare
 #   hit_mask: bitmask over TargetMod slots (bit i = 1 if target i is present)
 #   junk_p / junk_s: count of non-target prefixes / suffixes
 #   desec_state: 0 = none, 1 = desecrated is a junk mod, 2 = desecrated is a target hit
-MdpState = tuple[int, int, int, int, int]
-INF = 1e15
-
-Transitions = list[tuple[MdpState, float]]
-Action = tuple[str, float, Transitions]
 
 
 def _dist_to_transitions(
@@ -81,44 +77,8 @@ def _value_iteration_checked(
     transitions: dict[MdpState, list[Action]],
     goal_mask: int,
 ) -> tuple[dict[MdpState, float], dict[MdpState, Action], bool]:
-    """Return `(V, policy, converged)` via Bellman value iteration."""
-    # Values live in a flat list, with one extra INF slot that stands for every unknown state.
-    index = {st: i for i, st in enumerate(states)}
-    unknown = len(states)
-    values = [0.0 if st[1] == goal_mask else INF for st in states] + [INF]
-    plan = []
-    for i, st in enumerate(states):
-        if st[1] == goal_mask:
-            continue
-        rows = []
-        for act in transitions[st]:
-            _name, cost, trans = act
-            # A repeated last index makes itemgetter return a tuple even for a single outcome;
-            # map() stops at the shorter list of probabilities, so the repeat is never read.
-            targets = [index.get(nxt, unknown) for nxt, _p in trans]
-            rows.append((cost, [p for _nxt, p in trans], itemgetter(*targets, targets[-1]), act))
-        plan.append((i, st, rows))
-
-    policy: dict[MdpState, Action] = {}
-    converged = False
-    for _ in range(400):
-        max_delta = 0.0
-        for i, st, rows in plan:
-            best_v = INF
-            best_act = None
-            for cost, probs, next_values, act in rows:
-                val = cost + sum(map(mul, probs, next_values(values)))
-                if val < best_v:
-                    best_v = val
-                    best_act = act
-            if best_act is not None and best_v < INF:
-                max_delta = max(max_delta, abs(best_v - values[i]))
-                values[i] = best_v
-                policy[st] = best_act
-        if max_delta < 1e-4:
-            converged = True
-            break
-    return dict(zip(states, values, strict=False)), policy, converged
+    """Return `(V, policy, converged)` via exact SCC-decomposed Policy Iteration."""
+    return solve_ssp_checked(states, transitions, goal_mask)
 
 
 def _value_iteration(
@@ -202,7 +162,7 @@ def _make_representative_item(
 ) -> Item:
     rarity_int, hit_mask, junk_p, junk_s, desec_state = state
     it = Item(base, ilvl, pool)
-    it.rarity = "magic" if rarity_int == 1 else "rare"
+    it.rarity = ("normal", "magic", "rare")[rarity_int]
     used: set[str] = set()
     for i, tm in enumerate(targets):
         if hit_mask & (1 << i):
@@ -334,12 +294,11 @@ class _CraftProblem:
         ]
         self.goal_mask = (1 << len(self.targets)) - 1
         self.max_p, self.max_s = Item(self.base, self.ilvl, pool).max_affixes("rare")
-        self.start: MdpState = (
-            1 if spec.get("start_rarity", "magic") == "magic" else 2,
-            sum(1 << i for i in {int(idx) for idx in spec.get("start_hits", [])}),
-            int(spec.get("start_junk_p", 0)),
-            int(spec.get("start_junk_s", 0)),
-            int(spec.get("start_desec", 0)),
+        start_rarity = {"normal": 0, "magic": 1}.get(str(spec.get("start_rarity", "magic")).strip().lower(), 2)
+        start_hits = sum(1 << i for i in {int(idx) for idx in spec.get("start_hits", [])})
+        self.start: MdpState = (0, 0, 0, 0, 0) if start_rarity == 0 else (
+            start_rarity, start_hits, int(spec.get("start_junk_p", 0)),
+            int(spec.get("start_junk_s", 0)), int(spec.get("start_desec", 0)),
         )
 
         slot_allow_cat, self.bone, _ancient_bone, _allow_lord_omens = _slot_craft_rules(self.base)
@@ -353,6 +312,7 @@ class _CraftProblem:
         # in `desec_state` share one distribution.
         self._dist_memo: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
         self._match_memo: dict[tuple[str, str, int], int] = {}
+        self._alchemy_memo: dict[tuple[int, int, str | None], tuple[Transitions, set[str]]] = {}
         # Which estimates the odds of an action depend on, for the actions that need any.
         self.estimates: dict[tuple[MdpState, str], set[str]] = {}
 
@@ -375,14 +335,14 @@ class _CraftProblem:
         rarity, hit_mask, jp, js, ds = state
         hits = [t.label for i, t in enumerate(self.targets) if hit_mask & (1 << i)]
         return " | ".join((
-            "Magic" if rarity == 1 else "Rare",
+            ("Normal", "Magic", "Rare")[rarity],
             " + ".join(hits) if hits else "0 hits",
             (f"junk {jp}P/{js}S" if (jp or js) else "clean") + ("", " [desec:junk]", " [desec:hit]")[ds],
         ))
 
     # --- States ---
     def states(self) -> list[MdpState]:
-        states: list[MdpState] = []
+        states: list[MdpState] = [(0, 0, 0, 0, 0)] if self.start[0] == 0 else []
         for mask in range(self.goal_mask + 1):
             hp, hs = self.hit_counts(mask)
             if hp > self.max_p or hs > self.max_s:
@@ -413,13 +373,15 @@ class _CraftProblem:
         if state != self.start and self.recovery.base_cost > 0:
             actions.append(self.recovery.restart_action(state[1], self.start))
         rep = _make_representative_item(self.base, self.ilvl, self.pool, self.targets, state)
-        steps = (
-            (self._augment_actions, self._regal_actions, self._essence_actions)
-            if state[0] == 1
-            else (self._exalt_actions, self._desecrate_actions, self._light_actions, self._annul_actions)
-        )
-        for step in steps:
-            actions += step(rep, state)
+        if state[0] == 0:
+            actions += transmute_actions(self, rep, state) + alchemy_actions(self, rep, state)
+        elif state[0] == 1:
+            for step in (self._augment_actions, self._regal_actions, self._essence_actions):
+                actions += step(rep, state)
+            actions += alchemy_actions(self, rep, state)
+        else:
+            for step in (self._exalt_actions, self._desecrate_actions, self._light_actions, self._annul_actions):
+                actions += step(rep, state)
         return actions
 
     def _add_action(
@@ -689,7 +651,7 @@ def _best_policy(
     """
     V, policy, converged = _value_iteration_checked(states, transitions, goal_mask)
     has_profit = any(cost < 0.0 for acts in transitions.values() for _name, cost, _t in acts)
-    if has_profit and (not converged or min(V.values(), default=0.0) < -1e6):
+    if has_profit and (not converged or min(V.values(), default=0.0) < 0.0):
         capped = {
             st: [(name, max(0.0, cost) if name.startswith("Restart") else cost, trans) for name, cost, trans in acts]
             for st, acts in transitions.items()
@@ -735,7 +697,7 @@ def solve_mdp(
       "base": "Gold Ring",
       "ilvl": 82,
       "base_cost": 540,
-      "start_rarity": "magic",        # or "rare"
+      "start_rarity": "magic",        # "normal", "magic", or "rare"
       "start_hits": [0, 1],           # indices into targets already on the bought base
       "buy_price": 4000,              # optional: compare craft V* vs buying finished item
       "recycle_3_to_1": false,        # optional: 3-to-1 Reforging Bench recovery on non-corrupted bricks

@@ -82,6 +82,14 @@ LAYER_FORBIDDEN_IMPORTS: dict[str, tuple[frozenset[str], str]] = {
         frozenset({"cli", "prices", "coe2", "urllib"}),
         "mdp.py must remain pure offline solver math decoupled from CLI/network",
     ),
+    "mdp_alchemy": (
+        frozenset({"cli", "prices", "coe2", "urllib"}),
+        "mdp_alchemy.py must remain pure offline solver math decoupled from CLI/network",
+    ),
+    "mdp_ssp": (
+        frozenset({"cli", "prices", "coe2", "urllib"}),
+        "mdp_ssp.py must remain pure offline solver math decoupled from CLI/network",
+    ),
     "markov": (
         frozenset({"cli", "prices", "coe2", "urllib"}),
         "markov.py must remain pure offline solver math decoupled from CLI/network",
